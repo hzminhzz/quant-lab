@@ -1,0 +1,244 @@
+"""R03 — ES intraday noise-area baseline (rules_ts, price-only CFD proxy).
+
+Owner-approved adaptation of the R03 term sheet: a causal, price-based reading of the
+noise-area mechanism.  The agent making the market's inventory does not have to be
+identified for the rule to be testable; what is tested is whether a move beyond the
+clock-conditioned normal range, confirmed against the session's volume-weighted typical
+price, tends to persist into the next executable bar.
+
+Frozen rule set (no tunable numbers; the approved intent names every constant):
+
+* one instrument, provider minute bars, XNYS full-length cash session 09:30–16:00
+  America/New_York, no overnight position;
+* at each completed 30-minute checkpoint 10:00–15:30, ``sigma`` is the mean absolute
+  ``close / session_open - 1`` of that same checkpoint over the preceding 14 complete
+  sessions, evaluated only from history available at the decision;
+* bands are ``max(open, prev_close) * (1 + sigma)`` and
+  ``min(open, prev_close) * (1 - sigma)``;
+* the first checkpoint close strictly outside a band *and* beyond the session VWAP proxy
+  enters once, gross 1x; the next checkpoint with the close back inside the breached band
+  or on the adverse side of VWAP exits; any bar at or after the 15:58 decision flattens;
+* Warden owns the execution delay: a decision submitted on this bar fills on the next
+  eligible open, never at the decision close.
+
+Early-close and incomplete sessions are excluded *before* they trade: the XNYS schedule is
+known ex ante, so a shortened session never trades and never enters the noise history.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import date, time
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import exchange_calendars
+from ml4t.backtest import Strategy
+from ml4t.backtest.execution.rebalancer import RebalanceConfig, TargetWeightExecutor
+
+from warden.contracts import EvaluationContract
+from warden.params_model import ParamsModel
+
+NEW_YORK = ZoneInfo("America/New_York")
+
+SESSION_OPEN_MINUTE = 9 * 60 + 30  # 09:30
+SESSION_LAST_MINUTE = 15 * 60 + 59  # the 15:59 bar is the last of the cash session
+FULL_SESSION_MINUTES = 390
+WARMUP_SESSIONS = 14
+FLATTEN_DECISION_MINUTE = 15 * 60 + 58  # decision taken on the completed 15:58 bar
+
+#: Completed 30-minute checkpoints, 10:00 through 15:30 inclusive.
+CHECKPOINT_ENDS: tuple[time, ...] = tuple(
+    time(hour, minute) for hour in range(10, 16) for minute in (0, 30)
+)
+
+#: The decision bar of a checkpoint is the minute that *ends* it, because bars are
+#: left-labelled: the 09:59 bar is the completed first half hour of the session.
+DECISION_MINUTE_TO_CHECKPOINT: dict[int, int] = {
+    (end.hour * 60 + end.minute) - 1: index for index, end in enumerate(CHECKPOINT_ENDS)
+}
+
+_CALENDAR = exchange_calendars.get_calendar("XNYS")
+_SCHEDULE: dict[date, int] | None = None
+
+
+def _session_minutes() -> dict[date, int]:
+    """Scheduled cash-session length in minutes for every XNYS session, known ex ante."""
+    global _SCHEDULE
+    if _SCHEDULE is None:
+        frame = _CALENDAR.schedule.loc["2012-01-01":"2030-12-31"]
+        lengths = ((frame["close"] - frame["open"]).dt.total_seconds() // 60).astype(int)
+        _SCHEDULE = dict(zip(frame.index.date, lengths, strict=True))
+    return _SCHEDULE
+
+
+class R03NoiseAreaParams(ParamsModel):
+    """Declaration with no numeric field: every rule constant is frozen by the intent."""
+
+
+params_model = R03NoiseAreaParams
+
+
+def validate_params(params: dict[str, Any]) -> R03NoiseAreaParams:
+    declared = {k: v for k, v in params.items() if k in R03NoiseAreaParams.model_fields}
+    return R03NoiseAreaParams.model_validate(declared)
+
+
+def required_symbols(params: dict[str, Any]) -> list[str] | None:
+    """The contract declares the basket; this strategy does not narrow it."""
+    _ = params
+    return None
+
+
+class NoiseAreaStrategy(Strategy):
+    """Causal noise-band breakout with a volume-weighted typical-price confirmation."""
+
+    def __init__(self) -> None:
+        self._executor = TargetWeightExecutor(
+            RebalanceConfig(
+                allow_short=True,
+                allow_fractional=True,
+                max_single_weight=1.0,
+                max_gross_leverage=1.0,
+            )
+        )
+        self._symbol: str | None = None
+        self._history: deque[dict[int, float]] = deque(maxlen=WARMUP_SESSIONS)
+        self._day: date | None = None
+        self._trading = False
+        self._bars = 0
+        self._first_minute = -1
+        self._last_minute = -1
+        self._open = 0.0
+        self._last_close = 0.0
+        self._prev_close: float | None = None
+        self._cum_pv = 0.0
+        self._cum_v = 0.0
+        self._checkpoint_closes: dict[int, float] = {}
+        self._target = 0.0
+        self._entered = False
+
+    # -- session lifecycle ---------------------------------------------------
+    def _begin_session(self, day: date) -> None:
+        self._finish_session()
+        self._day = day
+        self._bars = 0
+        self._first_minute = -1
+        self._last_minute = -1
+        self._open = 0.0
+        self._last_close = 0.0
+        self._cum_pv = 0.0
+        self._cum_v = 0.0
+        self._checkpoint_closes = {}
+        self._target = 0.0
+        self._entered = False
+        # A shortened session is excluded before it trades: no entry, no history sample,
+        # and therefore no half-session pulled into the noise estimate.
+        self._trading = _session_minutes().get(day) == FULL_SESSION_MINUTES
+
+    def _finish_session(self) -> None:
+        if not self._trading:
+            return
+        complete = (
+            self._bars == FULL_SESSION_MINUTES
+            and self._first_minute == SESSION_OPEN_MINUTE
+            and self._last_minute == SESSION_LAST_MINUTE
+            and self._open > 0.0
+        )
+        if not complete:
+            return
+        open_price = self._open
+        self._history.append(
+            {
+                index: abs(close / open_price - 1.0)
+                for index, close in self._checkpoint_closes.items()
+            }
+        )
+        self._prev_close = self._last_close
+
+    # -- orders --------------------------------------------------------------
+    def _submit(
+        self, target: float, data: dict[str, dict[str, Any]], broker: Any, timestamp: Any
+    ) -> None:
+        if target == self._target or self._symbol is None:
+            return
+        self._target = target
+        self._executor.execute({self._symbol: target}, data, broker, timestamp=timestamp)
+
+    def _sigma(self, index: int) -> float | None:
+        """Mean absolute checkpoint move over the preceding complete sessions."""
+        if len(self._history) < WARMUP_SESSIONS:
+            return None
+        samples = [session[index] for session in self._history if index in session]
+        if len(samples) < WARMUP_SESSIONS:
+            return None
+        return sum(samples) / len(samples)
+
+    def _decide(self, index: int, close: float, data, broker, timestamp) -> None:
+        sigma = self._sigma(index)
+        prev_close = self._prev_close
+        if sigma is None or prev_close is None or self._open <= 0.0 or self._cum_v <= 0.0:
+            return
+        vwap = self._cum_pv / self._cum_v
+        upper = max(self._open, prev_close) * (1.0 + sigma)
+        lower = min(self._open, prev_close) * (1.0 - sigma)
+        if self._target == 0.0:
+            if self._entered:
+                return
+            if close > upper and close > vwap:
+                self._entered = True
+                self._submit(1.0, data, broker, timestamp)
+            elif close < lower and close < vwap:
+                self._entered = True
+                self._submit(-1.0, data, broker, timestamp)
+        elif self._target > 0.0:
+            if close <= upper or close < vwap:
+                self._submit(0.0, data, broker, timestamp)
+        else:
+            if close >= lower or close > vwap:
+                self._submit(0.0, data, broker, timestamp)
+
+    # -- engine callbacks ----------------------------------------------------
+    def on_start(self, broker: Any) -> None:
+        _ = broker
+
+    def on_data(self, timestamp, data, context, broker) -> None:
+        _ = context
+        if self._symbol is None:
+            if not data:
+                return
+            self._symbol = sorted(data)[0]
+        bar = data.get(self._symbol)
+        if bar is None:
+            return
+        local = timestamp.astimezone(NEW_YORK)
+        day = local.date()
+        if day != self._day:
+            self._begin_session(day)
+        if not self._trading:
+            return
+        minute = local.hour * 60 + local.minute
+        close = float(bar["close"])
+        if self._bars == 0:
+            self._open = float(bar["open"])
+            self._first_minute = minute
+        self._bars += 1
+        self._last_minute = minute
+        self._last_close = close
+        volume = float(bar.get("volume") or 0.0)
+        self._cum_pv += ((float(bar["high"]) + float(bar["low"]) + close) / 3.0) * volume
+        self._cum_v += volume
+
+        index = DECISION_MINUTE_TO_CHECKPOINT.get(minute)
+        if index is not None:
+            self._checkpoint_closes[index] = close
+            self._decide(index, close, data, broker, timestamp)
+        if minute >= FLATTEN_DECISION_MINUTE and self._target != 0.0:
+            self._submit(0.0, data, broker, timestamp)
+
+
+def configure_strategy(contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
+    """Instantiate the frozen noise-area rules for Engine execution."""
+    _ = contract
+    validate_params(params)
+    return NoiseAreaStrategy()

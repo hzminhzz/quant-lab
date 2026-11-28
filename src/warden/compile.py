@@ -128,8 +128,21 @@ MAX_ABS_BAR_RETURN = {
     "4h": 0.20,
     "1d": 0.25,
 }
+#: A market domain whose bar returns are legitimately fatter than the generic table, in
+#: the same data-quality sense: these are tolerances for a broken feed, not a research
+#: policy.  An equity index quotes through halts and reopening repricings, so a 1m bar can
+#: carry a real multi-percent move (observed maximum on the committed index proxy is 7.33%,
+#: 2020-03-16); ES price limits bound a genuine one-minute move well under 10%, and a feed
+#: scaling error is far above it.  Keeping the generic 2% would silently force the genuine
+#: crash bars to be dropped as "anomalies", which is the opposite of data quality.
+MAX_ABS_BAR_RETURN_BY_DOMAIN: dict[tuple[str, str], float] = {("indices", "1m"): 0.10}
 #: MAD return-outlier threshold in robust standard deviations.
 MAD_THRESHOLD = 8.0
+#: Share of bars that may sit beyond that threshold.  Intraday equity-index returns are
+#: fat-tailed by construction (the committed proxy runs ~1.1% of bars past 8 robust sigma),
+#: so a count-based refusal would reject every honest session feed while a broken one would
+#: exceed this share by orders of magnitude.  Zero elsewhere keeps the historic strictness.
+MAD_OUTLIER_RATE_BY_DOMAIN: dict[tuple[str, str], float] = {("indices", "1m"): 0.02}
 #: Fraction of the declared window the source grid must actually carry.  A 24/7 venue is
 #: near-total; a five-session market week is 5/7 = 0.714, so 0.60 leaves holidays on top.
 MIN_COVERAGE = {"crypto_perps": 0.98, "default": 0.60}
@@ -760,8 +773,14 @@ def _plan(
             "require_min_sub_bars": required_sub_bars if requirement.frequency != "1d" else None,
         },
         "quality_gate": {
-            "max_abs_bar_return": MAX_ABS_BAR_RETURN[requirement.frequency],
+            "max_abs_bar_return": MAX_ABS_BAR_RETURN_BY_DOMAIN.get(
+                (requirement.asset_class, requirement.frequency),
+                MAX_ABS_BAR_RETURN[requirement.frequency],
+            ),
             "mad_outlier_threshold": MAD_THRESHOLD,
+            "mad_outlier_rate": MAD_OUTLIER_RATE_BY_DOMAIN.get(
+                (requirement.asset_class, requirement.frequency), 0.0
+            ),
             "allow_zero_volume": retain_flat_zeros,
             "explicit_anomaly_filters": [],
             "min_coverage_ratio": MIN_COVERAGE.get(

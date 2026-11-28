@@ -571,6 +571,12 @@ class QualityGateSpec(_StrictModel):
     #: Strict by default: a hole inside an asset's own span is a coverage failure.
     #: A session-based dataset declares its tolerated ratio instead of hiding it.
     min_coverage_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    #: Share of bars that may sit beyond ``mad_outlier_threshold`` before the gate refuses.
+    #: Zero keeps the historic verdict (one outlier refuses).  A declared non-zero share is
+    #: the honest statistic for a genuinely fat-tailed intraday series: the MAD threshold
+    #: flags distributional tails, not corruption, and a corrupted feed exceeds any such
+    #: share by orders of magnitude.  Outliers are always counted and reported, never dropped.
+    mad_outlier_rate: float = Field(default=0.0, ge=0.0, lt=1.0)
 
     @model_validator(mode="after")
     def _unique_filters(self) -> QualityGateSpec:
@@ -749,6 +755,11 @@ class DatasetSpec(_StrictModel):
                     item.pop("role", None)
                 if item.get("sha256") is None:
                     item.pop("sha256", None)
+        quality_gate = payload.get("quality_gate")
+        if isinstance(quality_gate, dict) and not quality_gate.get("mad_outlier_rate"):
+            # The MAD share ceiling was added after the pinned documents; a spec that keeps
+            # the strict zero must hash to the document it hashed to before it existed.
+            quality_gate.pop("mad_outlier_rate", None)
         return payload
 
     def spec_sha256(self) -> str:

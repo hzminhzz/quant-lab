@@ -63,3 +63,22 @@ a superset, with or without the flag.
 `0` success (including "nothing to compile"), `2` the request was refused or its input was
 untrusted, `3` the requirement is not satisfiable, `1` the compile ran and its evidence was
 refused (fence, write-once).
+
+## Quality tolerances are per market domain, never per candidate
+
+Three gate tolerances are data-quality settings — what a *broken feed* looks like — and are
+declared per `(asset_class, frequency)` in `src/warden/compile.py`, not chosen by a caller:
+
+| tolerance | default | recorded reason |
+|---|---|---|
+| `max_abs_bar_return` | 2% at 1m/5m, rising with the bar | a single target bar above this is corruption, not a market move |
+| `mad_outlier_rate` | 0 (one MAD outlier refuses) | share of bars allowed beyond `mad_outlier_threshold` robust sigma |
+| `allow_zero_volume` | false | a zero-volume bar must be declared, and only for an exact producer generation the owner policy names |
+
+An equity-index minute domain raises the first two, because an index genuinely prints a
+multi-percent minute through a halt or a reopening repricing and keeps ~1% of its bars beyond
+eight robust sigma. Dropping those observations to satisfy a generic threshold would delete
+the most informative bars and call the result data quality. The gates still refuse a
+non-flat zero-volume bar, any other producer generation, an unexplained row, and a bar move
+beyond the domain bound; every count and example is written into the dataset manifest's
+`quality_gate_report`, so a reader sees exactly what was tolerated and why.

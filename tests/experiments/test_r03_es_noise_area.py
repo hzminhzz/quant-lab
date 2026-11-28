@@ -86,7 +86,7 @@ def _feed(strategy, days, price_path, *, stop_index: int | None = None) -> datet
 class _AllFullSessions(dict):
     """A schedule stub: every date is a full 390-minute session."""
 
-    def get(self, key, default=None):  # noqa: D102 - dict protocol
+    def get(self, key, default=None):
         return 390
 
 

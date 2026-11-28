@@ -7,8 +7,9 @@ strategy_name: ES cash-session noise-area breakout (VWAP confirmed)
 strategy_family: rules_ts
 strategy_module: strategies/candidates/r03_es_noise_area.py
 model_type: rules
-# Replaced with the exact digest returned by approve-research-intent; null is draft metadata,
-# never permission to score.
-research_intent_sha256: null
+# The exact digest returned by approve-research-intent on 2026-11-29. The active release's
+# frozen copy still carries `null`, so the scored run reads the identical bound copy at
+# .workspace/hypotheses/HYP-2026-134-spec.yaml; a later release picks this value up directly.
+research_intent_sha256: 4ec20863d92a0663574def988636aebf3a631ee75667ed8d9c80ff2011f28ed0
 parameters: {}
 param_grid: []

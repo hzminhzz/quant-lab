@@ -33,21 +33,35 @@ class _StubBroker:
         return 1_000_000.0
 
 
-def _session_bars(day: date) -> Iterator[datetime]:
-    """The 390 left-labelled UTC stamps of one XNYS cash session."""
-    start = datetime(day.year, day.month, day.day, 9, 30, tzinfo=r03.NEW_YORK)
-    for minute in range(r03.FULL_SESSION_MINUTES):
-        yield start.astimezone(UTC) + timedelta(minutes=minute)
+#: Overnight quotes sit at the session's flat price; the strategy must ignore them entirely.
+_OVERNIGHT_PRICE = 100.0
+
+
+def _day_bars(day: date) -> Iterator[tuple[datetime, int | None]]:
+    """The provider's continuous 24h grid: 1440 stamps, with the session index when in cash hours.
+
+    The contract ships this shape, not a session-only feed, so the tests must too: a session-only
+    fixture let a calendar-day bug pass unnoticed while the module was a no-op on real bars.
+    """
+    start = datetime(day.year, day.month, day.day, 0, 0, tzinfo=r03.NEW_YORK)
+    for minute in range(24 * 60):
+        stamp = start.astimezone(UTC) + timedelta(minutes=minute)
+        index = minute - r03.SESSION_OPEN_MINUTE
+        in_session = 0 <= index < r03.FULL_SESSION_MINUTES
+        yield stamp, (index if in_session else None)
 
 
 def _feed(strategy, days, price_path, *, stop_index: int | None = None) -> datetime | None:
     broker = _StubBroker()
     last = None
     for day in days:
-        for index, stamp in enumerate(_session_bars(day)):
-            if stop_index is not None and day == days[-1] and index >= stop_index:
-                return last
-            px = price_path(day, index)
+        for stamp, index in _day_bars(day):
+            if index is None:
+                px = _OVERNIGHT_PRICE
+            else:
+                if stop_index is not None and day == days[-1] and index >= stop_index:
+                    return last
+                px = price_path(day, index)
             strategy.on_data(
                 stamp,
                 {
@@ -110,6 +124,30 @@ def test_short_session_never_enters_or_joins_history(monkeypatch: pytest.MonkeyP
     assert len(strategy._history) == 0
 
 
+def test_a_continuous_day_counts_only_the_cash_session() -> None:
+    """Regression: the panel is a 24h grid, so the calendar date is not the session.
+
+    Counting the whole local date left `_bars` at ~1335 and the open at the midnight price, the
+    completeness predicate never held, the 14-session sigma history stayed empty and the strategy
+    silently never traded on the shipped data.
+    """
+    strategy = r03.NoiseAreaStrategy()
+    strategy._executor = _RecordingExecutor()
+    day = date(2024, 1, 3)
+
+    def path(_day: date, index: int) -> float:
+        return 100.0 + index * 0.01
+
+    _feed(strategy, [day], path)
+    assert strategy._bars == r03.FULL_SESSION_MINUTES
+    assert strategy._first_minute == r03.SESSION_OPEN_MINUTE
+    assert strategy._last_minute == r03.SESSION_LAST_MINUTE
+    # The session open is the 09:30 bar's open, never the first quote of the local date.
+    assert strategy._open == pytest.approx(100.0)
+    assert strategy._trading is False  # finished on leaving the session
+    assert len(strategy._history) == 1  # a complete session is enrolled exactly once
+
+
 def test_breakout_beyond_band_and_vwap_enters_once_and_flattens() -> None:
     days = [date(2024, 1, 2) + timedelta(days=offset) for offset in range(16)]
     breakout_day = days[-1]
@@ -123,7 +161,7 @@ def test_breakout_beyond_band_and_vwap_enters_once_and_flattens() -> None:
     strategy._executor = _RecordingExecutor()
     _feed(strategy, days, path)
     targets = strategy._executor.targets
-    assert [target for _, target in targets] == [1.0, 0.0]
+    assert [target for _, target in targets] == [r03.ENTRY_GROSS, 0.0]
     entered = targets[0][0].astimezone(r03.NEW_YORK)
     assert (entered.hour, entered.minute) == (11, 29)  # first completed checkpoint after it
     flattened = targets[-1][0].astimezone(r03.NEW_YORK)
@@ -171,7 +209,7 @@ def test_short_requires_vwap_confirmation() -> None:
 
     strategy._cum_pv = 103.0 * 1000.0  # VWAP now above the close: break is confirmed
     strategy._decide(3, 98.0, {"ES": {"close": 98.0}}, _StubBroker(), datetime(2024, 3, 1, tzinfo=UTC))
-    assert [target for _, target in strategy._executor.targets] == [-1.0]
+    assert [target for _, target in strategy._executor.targets] == [-r03.ENTRY_GROSS]
 
 
 def test_incomplete_history_blocks_the_first_entry() -> None:
@@ -186,8 +224,9 @@ def test_incomplete_history_blocks_the_first_entry() -> None:
     strategy = r03.NoiseAreaStrategy()
     strategy._executor = _RecordingExecutor()
     _feed(strategy, days, path)
-    # Thirteen complete sessions precede the breakout: the fourteen-session warmup is not met.
-    assert len(strategy._history) == 13
+    # Only thirteen complete sessions precede the breakout decision, so sigma is None there and no
+    # entry is taken. The breakout day then completes and is enrolled, giving fourteen samples.
+    assert len(strategy._history) == r03.WARMUP_SESSIONS
     assert strategy._executor.targets == []
 
 
@@ -209,8 +248,8 @@ def test_configure_derives_a_fundable_gross_from_the_contract() -> None:
     """A cash account cannot buy 1.0x and still pay commission: the size must fund the costs."""
     strategy = r03.configure_strategy(_Contract(), {})  # type: ignore[arg-type]
     assert isinstance(strategy, r03.NoiseAreaStrategy)
-    assert 0.999 < strategy._gross < 1.0
-    assert abs(strategy._gross * (1.0 + 2.0 * 0.0002) - 1.0) < 1e-12
+    assert strategy._gross == r03.ENTRY_GROSS == 0.95
+    assert strategy._gross <= r03.fundable_gross(0.0002)
     assert r03.params_model.model_fields == {}
 
 

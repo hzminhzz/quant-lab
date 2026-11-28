@@ -48,16 +48,25 @@ FULL_SESSION_MINUTES = 390
 WARMUP_SESSIONS = 14
 FLATTEN_DECISION_MINUTE = 15 * 60 + 58  # decision taken on the completed 15:58 bar
 
-#: A cash account cannot buy 1.0x notional and still pay the commission and slippage out of
-#: the same equity: the Engine's gatekeeper rejects that order as unfunded, which is correct.
-#: The executable size is therefore derived from the contract's own cost fields — fund the
-#: round trip out of equity, never borrow — not chosen as a tunable.
+#: A cash account cannot buy 1.0x notional and still pay commission and slippage out of the
+#: same equity, and the entry fills at the *next* bar's open, so the size must also survive a
+#: gap between the decision close and that open. Both are funding facts, not signal choices:
+#: 0.95 leaves 5% headroom, roughly nineteen times the measured one-minute holding volatility,
+#: and is fixed before any outcome is observed. `fundable_gross` is the hard ceiling below it.
+ENTRY_GROSS = 0.95
+
+
 def fundable_gross(total_one_way_cost_decimal: float) -> float:
-    """Largest gross weight a `allow_leverage=False` contract can actually fill."""
+    """Largest gross weight a `allow_leverage=False` cash account can fill at all."""
     cost = float(total_one_way_cost_decimal)
     if not 0.0 <= cost < 0.5:
         raise ValueError(f"implausible one-way cost {cost!r} for a fundable gross")
     return 1.0 / (1.0 + 2.0 * cost)
+
+
+def entry_gross(total_one_way_cost_decimal: float) -> float:
+    """The declared position size, capped by what the contract can fund."""
+    return min(ENTRY_GROSS, fundable_gross(total_one_way_cost_decimal))
 
 
 #: Completed 30-minute checkpoints, 10:00 through 15:30 inclusive.
@@ -106,7 +115,7 @@ def required_symbols(params: dict[str, Any]) -> list[str] | None:
 class NoiseAreaStrategy(Strategy):
     """Causal noise-band breakout with a volume-weighted typical-price confirmation."""
 
-    def __init__(self, gross: float = 1.0) -> None:
+    def __init__(self, gross: float = ENTRY_GROSS) -> None:
         if not 0.0 < gross <= 1.0:
             raise ValueError("gross must be in (0, 1]")
         self._gross = float(gross)
@@ -136,7 +145,7 @@ class NoiseAreaStrategy(Strategy):
 
     # -- session lifecycle ---------------------------------------------------
     def _begin_session(self, day: date) -> None:
-        self._finish_session()
+        """Open the cash session for `day`; the caller has already finished the previous one."""
         self._day = day
         self._bars = 0
         self._first_minute = -1
@@ -153,8 +162,10 @@ class NoiseAreaStrategy(Strategy):
         self._trading = _session_minutes().get(day) == FULL_SESSION_MINUTES
 
     def _finish_session(self) -> None:
-        if not self._trading:
+        """Enrol the session just traded. Idempotent: runs at most once per session."""
+        if not self._trading or self._bars == 0:
             return
+        self._trading = False
         complete = (
             self._bars == FULL_SESSION_MINUTES
             and self._first_minute == SESSION_OPEN_MINUTE
@@ -174,9 +185,10 @@ class NoiseAreaStrategy(Strategy):
 
     # -- orders --------------------------------------------------------------
     def _submit(
-        self, target: float, data: dict[str, dict[str, Any]], broker: Any, timestamp: Any
+        self, target: float, data: dict[str, dict[str, Any]], broker: Any, timestamp: Any,
+        *, force: bool = False,
     ) -> None:
-        if target == self._target or self._symbol is None:
+        if (target == self._target and not force) or self._symbol is None:
             return
         self._target = target
         self._executor.execute({self._symbol: target}, data, broker, timestamp=timestamp)
@@ -229,15 +241,33 @@ class NoiseAreaStrategy(Strategy):
             return
         local = timestamp.astimezone(NEW_YORK)
         day = local.date()
+        minute = local.hour * 60 + local.minute
+        # The contract ships the provider's continuous 24h grid, so the calendar date is *not*
+        # the session: overnight and post-close bars must not be counted, accumulated into the
+        # VWAP proxy, or treated as the session open. Only 09:30..15:59 (America/New_York) is.
+        if not SESSION_OPEN_MINUTE <= minute <= SESSION_LAST_MINUTE:
+            self._finish_session()
+            return
         if day != self._day:
+            if self._trading:
+                self._finish_session()
             self._begin_session(day)
         if not self._trading:
             return
-        minute = local.hour * 60 + local.minute
         close = float(bar["close"])
         if self._bars == 0:
             self._open = float(bar["open"])
             self._first_minute = minute
+            # A flatten whose fill was missed would otherwise be invisible for the rest of the
+            # day: start every session from a genuinely flat book rather than assuming one.
+            positions = getattr(broker, "get_positions", None)
+            if callable(positions):
+                held = positions() or {}
+                if isinstance(held, dict) and any(
+                    abs(float(getattr(position, "quantity", 0.0))) > 0.0
+                    for position in held.values()
+                ):
+                    self._submit(0.0, data, broker, timestamp, force=True)
         self._bars += 1
         self._last_minute = minute
         self._last_close = close
@@ -256,7 +286,7 @@ class NoiseAreaStrategy(Strategy):
 def configure_strategy(contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
     """Instantiate the frozen noise-area rules for Engine execution."""
     validate_params(params)
-    gross = fundable_gross(contract.total_one_way_cost_decimal())
+    gross = entry_gross(contract.total_one_way_cost_decimal())
     governance = contract.governance
     if governance.allow_leverage or gross > float(governance.max_gross_leverage) + 1e-12:
         # No leverage in this hypothesis, and the contract's own cap is the ceiling: a

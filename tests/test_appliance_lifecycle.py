@@ -106,6 +106,13 @@ def test_verified_migration_and_actual_runtime_preserve_history(installed):
     assert observed["module_root"] == str(appliance.runtime(release) / "src")
     assert observed["authority_model"] == "trusted-research-appliance"
     assert observed["scientific_authority"] is False
+    sandbox = appliance.runtime(release) / "contracts/sandbox"
+    assert sandbox.is_symlink()
+    # A compiler publication is canonical mutable state, not a release edit.
+    artifact = sandbox / "sandbox_fixture.yaml"
+    artifact.write_text("contract_id: SANDBOX_FIXTURE\n")
+    assert (appliance.canonical / "contracts/sandbox" / artifact.name).read_bytes() == artifact.read_bytes()
+    assert appliance.observe()["healthy"] is True
     assert history(db) == before
     assert appliance.transition(release, request_id="first") == result
     assert [e["kind"] for e in appliance.history()].count("transition-intent") == 1

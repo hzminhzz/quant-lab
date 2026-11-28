@@ -12,6 +12,7 @@ from pathlib import Path
 MANIFEST_FILE = ".warden_manifest.sha256"
 MANIFEST_SHA256_LEN = 64
 VENUE_POLICY_FILE = "contracts/policy/venue_policy.yaml"
+VENUE_POLICY_APPROVAL_FILE = "contracts/policy/venue_policy.approval.json"
 _PROTECTED_GLOBS = (
     "src/warden/**/*.py",
     "src/warden_ops/**/*.py",
@@ -40,6 +41,7 @@ _PROTECTED_FILES = (
     # explicitly because ``contracts/*.yaml`` deliberately does not reach its directory.
     "contracts/lifecycle/contract_lifecycle.json",
     VENUE_POLICY_FILE,
+    VENUE_POLICY_APPROVAL_FILE,
     "scripts/registry_evidence_snapshot.py",
     "scripts/rehearse_state_machine_migration.py",
     "scripts/mcp_warden/adapter.py",

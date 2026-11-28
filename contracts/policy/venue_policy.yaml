@@ -1,0 +1,18 @@
+# DRAFT ONLY — proposed restricted index intraday research policy.
+# Not installed, signed, approved or authorized for holdout access.
+# Deliberately no other asset classes or daily mapping.
+version: 1
+train_start: '2012-01-01T00:00:00Z'
+val_start: '2023-01-01T00:00:00Z'
+val_end: '2025-07-01T00:00:00Z'
+holdout_start: '2025-07-01T00:00:00Z'
+holdout_end: '2026-01-01T00:00:00Z'
+asset_classes:
+  indices:
+    taker_fee_bps: 0.5
+    slippage_bps: 1.5
+    funding_bps_per_8h: 0.0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: LEGACY_INDICES_1H

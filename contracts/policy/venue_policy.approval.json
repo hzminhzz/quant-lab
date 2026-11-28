@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "effect": "exploratory_venue_policy",
+  "policy_sha256": "a860e7b611c6e0b0b5f8d59fc94be90e0919afb90540790ba61650b5ff949f32",
+  "principal": "quant-lab-owner",
+  "decision_reference": "2026-11-28: owner approved proposed R03 index intraday policy, then explicitly approved the scientific authorization amendment and continuation of R03 through native Warden."
+}

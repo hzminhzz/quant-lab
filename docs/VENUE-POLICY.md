@@ -24,8 +24,7 @@ asset_classes:
       daily: EXAMPLE_FX_DAILY
 ```
 
-`load_venue_policy(repo_root)` in `warden_ops.venue_policy` verifies the manifest's
-HMAC and the exact policy bytes before parsing. Missing policy, unsigned or
+`load_venue_policy(repo_root)` in `warden_ops.venue_policy` verifies the exact policy bytes before parsing. Existing HMAC manifests retain their original verification path. Under the 2026-11-28 owner-approved trusted-appliance amendment, an unsigned exploratory policy may instead carry `contracts/policy/venue_policy.approval.json`, a manifest-covered local decision receipt with `schema_version: 1`, `effect: exploratory_venue_policy`, the exact `policy_sha256`, `principal` and nonblank `decision_reference`. A maintenance rehash does not extend the receipt to changed policy bytes. This is trusted local attribution, not independent authentication. Missing policy, unsigned or
 unverifiable manifest, absent manifest entry, a changed digest, and invalid
 schema each raise `VenuePolicyError`. Interactive approval metadata alone is
 not a signature. Loading does not replace `warden check-worktree`, which checks
@@ -43,7 +42,13 @@ Costs must be finite; taker fee and slippage must be positive, funding may be ze
 The gross cap must be finite and positive and cannot exceed 1 without explicit
 leverage authorization. Unknown and duplicate keys are refused.
 
-## Operator-only adoption
+## Trusted-appliance exploratory adoption
+
+The principal approves the exact policy bytes in chat; record the actual decision and digest in the protected receipt, then install and verify the exact committed source through the existing appliance lifecycle. No key, new service or ledger is needed. The ordinary compiler remains fenced, the native sandbox contract remains proxy-only, and prior selection debt is mapped additively before registration. Unmapped domains remain refused for new contracts. The initial policy deliberately covers only indices/intraday; its time boundaries are not a new holdout authorization.
+
+For prospective intent and independent conformance, use the existing CLI with `--preview` to obtain the canonical subject digest, then `--owner-approval <receipt.json>` in place of the interactive flag. The receipt has schema_version 1, effect (approve-research-intent or record-conformance), subject_sha256, principal, and decision_reference. It is checked against the resolved subject in the existing registry transaction and retained inside the immutable intent/review document. Record only actual owner decisions and actual independent review; a preview or receipt cannot manufacture a PASS. Interactive legacy commands remain supported. This is a narrow amendment; exposure manifests, sealed reads, promotion, qualification and trading are not authorized by either receipt.
+
+## Legacy operator HMAC adoption
 
 1. Review the actual per-asset-class cost floors, leverage bounds and global UTC
    fences against approved research standards. Choose the stable debt group for

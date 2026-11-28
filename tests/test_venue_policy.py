@@ -76,6 +76,50 @@ def test_worktree_gate_detects_changed_policy(signed_policy) -> None:
         load_venue_policy(repo)
 
 
+@pytest.fixture
+def owner_policy(tmp_path, monkeypatch):
+    from warden_ops.integrity import generate_manifest
+
+    monkeypatch.delenv("WARDEN_HUMAN_SIGNING_KEY", raising=False)
+    policy = tmp_path / POLICY_REL
+    policy.parent.mkdir(parents=True)
+    policy.write_text(SYNTHETIC_POLICY)
+    receipt = policy.with_suffix(".approval.json")
+    receipt.write_text(json.dumps({
+        "schema_version": 1,
+        "effect": "exploratory_venue_policy",
+        "policy_sha256": hashlib.sha256(policy.read_bytes()).hexdigest(),
+        "principal": "fixture-owner",
+        "decision_reference": "fixture: exact policy approved",
+    }))
+    generate_manifest(tmp_path)
+    return tmp_path, policy, receipt
+
+
+def test_exact_owner_policy_receipt_authorizes_exploratory_policy_without_hmac(owner_policy):
+    repo, policy, _ = owner_policy
+    assert check_worktree(repo)
+    assert load_venue_policy(repo).sha256 == hashlib.sha256(policy.read_bytes()).hexdigest()
+
+
+def test_owner_approval_does_not_follow_rehashed_policy_change(owner_policy):
+    from warden_ops.integrity import generate_manifest
+
+    repo, policy, _ = owner_policy
+    policy.write_text(SYNTHETIC_POLICY.replace("0.6", "0.1"))
+    generate_manifest(repo)
+    with pytest.raises(VenuePolicyError, match="approval.*digest"):
+        load_venue_policy(repo)
+
+
+def test_owner_approval_is_not_a_holdout_signature(owner_policy):
+    from warden_ops.integrity import read_signed_manifest_entry
+
+    repo, _, _ = owner_policy
+    with pytest.raises(ValueError, match="verified human manifest HMAC"):
+        read_signed_manifest_entry(repo, POLICY_REL)
+
+
 def test_absent_policy_refuses_without_a_default(tmp_path) -> None:
     with pytest.raises(VenuePolicyError, match="missing"):
         load_venue_policy(tmp_path)

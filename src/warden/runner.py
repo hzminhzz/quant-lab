@@ -650,7 +650,7 @@ class ExperimentRunner:
                 "Stage 1 must score the strategy's own prefix-verified spread and net carry."
             )
 
-    def approve_research_intent(self, hypothesis_id, plan, principal):
+    def approve_research_intent(self, hypothesis_id, plan, principal, *, preview=False, owner_approval=None):
         with self.registry._connect() as conn:
             row = conn.execute("SELECT contract_id FROM hypotheses WHERE hypothesis_id=?",
                                (hypothesis_id,)).fetchone()
@@ -658,7 +658,8 @@ class ExperimentRunner:
             raise ValueError("Register the hypothesis first")
         contract = self.resolve_active_contract(row[0])
         return self.registry.approve_research_intent(
-            hypothesis_id, plan, principal, contract=contract, repo_root=self.repo_root)
+            hypothesis_id, plan, principal, contract=contract, repo_root=self.repo_root,
+            preview=preview, owner_approval=owner_approval)
 
     def _require_intent(self, spec, contract):
         from warden.research_intent import benchmark_binding, require_resolution
@@ -725,13 +726,13 @@ class ExperimentRunner:
         return self.registry.describe_candidate_intent(candidate, plan, spec.research_intent_sha256,
                                                        repo_root=self.repo_root)
 
-    def record_conformance_review(self, path, review, principal):
+    def record_conformance_review(self, path, review, principal, *, preview=False, owner_approval=None):
         from warden.research_intent import Review
 
         spec, candidate, plan = self.describe_review_candidate(path)
         return self.registry.record_conformance_review(
             candidate, plan, spec.research_intent_sha256, Review.model_validate(review), principal,
-            repo_root=self.repo_root)
+            repo_root=self.repo_root, preview=preview, owner_approval=owner_approval)
 
     def verify_spec(self, path: Path) -> dict:
         """Prove causal features and record their exact spec/code/data binding."""

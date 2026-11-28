@@ -243,7 +243,27 @@ def _principal(value):
     return value.strip()
 
 
-def approve(conn, hypothesis_id, resolved, principal):
+class OwnerApproval(BaseModel):
+    """Local owner decision under the trusted appliance, not independent authentication."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    schema_version: Literal[1]
+    effect: Literal["approve-research-intent", "record-conformance"]
+    subject_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    principal: str = Field(min_length=1)
+    decision_reference: str = Field(min_length=1)
+
+
+def _owner_approved_document(document, principal, effect, approval):
+    receipt = OwnerApproval.model_validate(approval)
+    if (receipt.effect != effect or receipt.principal != principal
+            or receipt.subject_sha256 != digest(document)
+            or not receipt.decision_reference.strip()):
+        raise ValueError("Owner approval does not match the exact subject, effect and principal")
+    return {**document, "owner_approval": receipt.model_dump(mode="json")}
+
+
+def approve(conn, hypothesis_id, resolved, principal, *, preview=False, owner_approval=None):
     principal = _principal(principal)
     snapshot = _hypothesis_snapshot(conn, hypothesis_id)
     resolution = resolved["resolution"]
@@ -261,6 +281,11 @@ def approve(conn, hypothesis_id, resolved, principal):
     if module and module.removeprefix("./") != resolved["plan"]["strategy_module"]:
         raise ValueError("research intent strategy differs from registered hypothesis")
     document = {**resolved, "hypothesis": snapshot, "approved_by": principal}
+    if preview:
+        return {"effect": "approve-research-intent", "subject_sha256": digest(document),
+                "document": document}
+    if owner_approval is not None:
+        document = _owner_approved_document(document, principal, "approve-research-intent", owner_approval)
     sha = digest(document)
     old = conn.execute("SELECT intent_sha256,intent_json FROM research_intents WHERE hypothesis_id=?",
                        (hypothesis_id,)).fetchone()
@@ -324,7 +349,8 @@ def binding(conn, candidate, robustness_plan, intent_sha):
     return {**value, "binding_sha256": digest(value)}
 
 
-def record_review(conn, candidate, robustness_plan, intent_sha, review, principal, *, prior_memory=None):
+def record_review(conn, candidate, robustness_plan, intent_sha, review, principal, *,
+                  prior_memory=None, preview=False, owner_approval=None):
     principal = _principal(principal)
     document = require_intent(conn, candidate.hypothesis_id, intent_sha, candidate.contract_id)
     frozen = binding(conn, candidate, robustness_plan, intent_sha)
@@ -337,6 +363,11 @@ def record_review(conn, candidate, robustness_plan, intent_sha, review, principa
     payload = {**review.model_dump(mode="json"), "binding": frozen, "approved_by": principal}
     if prior_memory is not None:
         payload["prior_memory"] = prior_memory
+    if preview:
+        return {"effect": "record-conformance", "subject_sha256": digest(payload),
+                "document": payload}
+    if owner_approval is not None:
+        payload = _owner_approved_document(payload, principal, "record-conformance", owner_approval)
     review_id = digest(payload)
     old = conn.execute("SELECT review_json FROM conformance_reviews WHERE review_id=?", (review_id,)).fetchone()
     if old:

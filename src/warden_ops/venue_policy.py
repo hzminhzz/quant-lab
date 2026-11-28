@@ -1,4 +1,4 @@
-"""Read-only, manifest-authenticated research standards for new contracts."""
+"""Read-only, owner-approved research standards for new contracts."""
 
 import hashlib
 from collections.abc import Mapping
@@ -11,7 +11,14 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from warden_ops.integrity import VENUE_POLICY_FILE, read_signed_manifest_entry
+from warden_ops.integrity import (
+    MANIFEST_FILE,
+    VENUE_POLICY_APPROVAL_FILE,
+    VENUE_POLICY_FILE,
+    _manifest_entries,
+    protected_manifest_entries,
+    read_signed_manifest_entry,
+)
 
 AssetClass = Literal["crypto_perps", "fx", "indices", "metals", "commodities", "multi_asset"]
 CadenceBucket = Literal["intraday", "daily"]
@@ -157,10 +164,42 @@ def require_selection_group(policy: VenuePolicy, asset_class: str, frequency: st
             f"no selection_group_id maps {domain}: {exc}") from None
 
 
+class _OwnerPolicyApproval(_PolicyFields):
+    schema_version: Literal[1]
+    effect: Literal["exploratory_venue_policy"]
+    policy_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    principal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    decision_reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+def _approved_policy_bytes(repo_root: Path) -> bytes:
+    """Exact local owner decision, not a signature or authority for sealed access."""
+    root = Path(repo_root).resolve()
+    # Never downgrade an existing signed manifest to a local receipt.
+    if not (root / VENUE_POLICY_APPROVAL_FILE).exists() or (root / (MANIFEST_FILE + ".sig")).exists():
+        return read_signed_manifest_entry(root, VENUE_POLICY_FILE)
+    listed = _manifest_entries((root / MANIFEST_FILE).read_text(encoding="utf-8"))
+    protected = protected_manifest_entries(root)
+
+    def read_exact(relpath: str) -> bytes:
+        if listed is None or relpath not in listed or relpath not in protected:
+            raise ValueError(f"owner approval requires protected manifest coverage: {relpath}")
+        data = protected[relpath].read_bytes()
+        if hashlib.sha256(data).hexdigest() != listed[relpath]:
+            raise ValueError(f"owner approval protected input digest mismatch: {relpath}")
+        return data
+
+    data = read_exact(VENUE_POLICY_FILE)
+    approval = _OwnerPolicyApproval.model_validate_json(read_exact(VENUE_POLICY_APPROVAL_FILE))
+    if approval.policy_sha256 != hashlib.sha256(data).hexdigest():
+        raise ValueError("owner approval policy digest mismatch")
+    return data
+
+
 def load_venue_policy(repo_root: Path = Path(".")) -> VenuePolicy:
-    """Read and validate the repository's one signed policy. No fallback or writes."""
+    """Read the exact approved policy; no defaults, scoring, or holdout authority."""
     try:
-        data = read_signed_manifest_entry(repo_root, VENUE_POLICY_FILE)
+        data = _approved_policy_bytes(repo_root)
     except (OSError, ValueError, RuntimeError) as exc:
         raise VenuePolicyError(f"cannot trust venue policy: {exc}") from exc
     try:

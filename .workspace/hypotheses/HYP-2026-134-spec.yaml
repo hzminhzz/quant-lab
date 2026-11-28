@@ -1,0 +1,17 @@
+# Exact frozen copy of experiments/active/hyp_2026_134.yaml carrying the approved
+# research-intent digest. The release inventory is immutable, so the scored spec is read
+# from this bound path; the committed draft keeps `null` as draft metadata.
+# R03 ES cash-session noise-area baseline. Parameter-free by design: the approved intent
+# freezes sigma window (14 sessions), checkpoints (10:00–15:30), one entry, fundable gross and the
+# 15:58 flatten, so there is no numeric knob to perturb and `param_grid: []` is honest.
+contract_id: SANDBOX_INDICES_1M_7381EF383C
+hypothesis_id: HYP-2026-134
+strategy_name: ES cash-session noise-area breakout (VWAP confirmed)
+strategy_family: rules_ts
+strategy_module: strategies/candidates/r03_es_noise_area.py
+model_type: rules
+# Replaced with the exact digest returned by approve-research-intent; null is draft metadata,
+# never permission to score.
+research_intent_sha256: 4ec20863d92a0663574def988636aebf3a631ee75667ed8d9c80ff2011f28ed0
+parameters: {}
+param_grid: []

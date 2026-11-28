@@ -6,6 +6,7 @@ from collections import deque
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -190,7 +191,32 @@ def test_incomplete_history_blocks_the_first_entry() -> None:
     assert strategy._executor.targets == []
 
 
-def test_configure_returns_the_frozen_rules_for_any_contract() -> None:
-    strategy = r03.configure_strategy(None, {})  # type: ignore[arg-type]
+class _Contract:
+    """The two contract facts the rules are allowed to read."""
+
+    def __init__(self, *, allow_leverage: bool = False, max_gross_leverage: float = 1.0,
+                 cost: float = 0.0002) -> None:
+        self._cost = cost
+        self.governance = SimpleNamespace(
+            allow_leverage=allow_leverage, max_gross_leverage=max_gross_leverage
+        )
+
+    def total_one_way_cost_decimal(self) -> float:
+        return self._cost
+
+
+def test_configure_derives_a_fundable_gross_from_the_contract() -> None:
+    """A cash account cannot buy 1.0x and still pay commission: the size must fund the costs."""
+    strategy = r03.configure_strategy(_Contract(), {})  # type: ignore[arg-type]
     assert isinstance(strategy, r03.NoiseAreaStrategy)
+    assert 0.999 < strategy._gross < 1.0
+    assert abs(strategy._gross * (1.0 + 2.0 * 0.0002) - 1.0) < 1e-12
     assert r03.params_model.model_fields == {}
+
+
+def test_configure_refuses_a_contract_that_would_need_leverage() -> None:
+    """The strategy never asks for leverage: a tighter cap or a leveraged contract is refused."""
+    with pytest.raises(ValueError, match="fundable unlevered size"):
+        r03.configure_strategy(_Contract(max_gross_leverage=0.5), {})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="fundable unlevered size"):
+        r03.configure_strategy(_Contract(allow_leverage=True), {})  # type: ignore[arg-type]

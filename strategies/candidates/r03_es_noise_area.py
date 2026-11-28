@@ -16,8 +16,9 @@ Frozen rule set (no tunable numbers; the approved intent names every constant):
 * bands are ``max(open, prev_close) * (1 + sigma)`` and
   ``min(open, prev_close) * (1 - sigma)``;
 * the first checkpoint close strictly outside a band *and* beyond the session VWAP proxy
-  enters once, gross 1x; the next checkpoint with the close back inside the breached band
-  or on the adverse side of VWAP exits; any bar at or after the 15:58 decision flattens;
+  enters once at the largest gross the contract can fund; the next checkpoint with the close
+  back inside the breached band or on the adverse side of VWAP exits; any bar at or after the
+  15:58 decision flattens;
 * Warden owns the execution delay: a decision submitted on this bar fills on the next
   eligible open, never at the decision close.
 
@@ -46,6 +47,18 @@ SESSION_LAST_MINUTE = 15 * 60 + 59  # the 15:59 bar is the last of the cash sess
 FULL_SESSION_MINUTES = 390
 WARMUP_SESSIONS = 14
 FLATTEN_DECISION_MINUTE = 15 * 60 + 58  # decision taken on the completed 15:58 bar
+
+#: A cash account cannot buy 1.0x notional and still pay the commission and slippage out of
+#: the same equity: the Engine's gatekeeper rejects that order as unfunded, which is correct.
+#: The executable size is therefore derived from the contract's own cost fields — fund the
+#: round trip out of equity, never borrow — not chosen as a tunable.
+def fundable_gross(total_one_way_cost_decimal: float) -> float:
+    """Largest gross weight a `allow_leverage=False` contract can actually fill."""
+    cost = float(total_one_way_cost_decimal)
+    if not 0.0 <= cost < 0.5:
+        raise ValueError(f"implausible one-way cost {cost!r} for a fundable gross")
+    return 1.0 / (1.0 + 2.0 * cost)
+
 
 #: Completed 30-minute checkpoints, 10:00 through 15:30 inclusive.
 CHECKPOINT_ENDS: tuple[time, ...] = tuple(
@@ -93,7 +106,10 @@ def required_symbols(params: dict[str, Any]) -> list[str] | None:
 class NoiseAreaStrategy(Strategy):
     """Causal noise-band breakout with a volume-weighted typical-price confirmation."""
 
-    def __init__(self) -> None:
+    def __init__(self, gross: float = 1.0) -> None:
+        if not 0.0 < gross <= 1.0:
+            raise ValueError("gross must be in (0, 1]")
+        self._gross = float(gross)
         self._executor = TargetWeightExecutor(
             RebalanceConfig(
                 allow_short=True,
@@ -187,10 +203,10 @@ class NoiseAreaStrategy(Strategy):
                 return
             if close > upper and close > vwap:
                 self._entered = True
-                self._submit(1.0, data, broker, timestamp)
+                self._submit(self._gross, data, broker, timestamp)
             elif close < lower and close < vwap:
                 self._entered = True
-                self._submit(-1.0, data, broker, timestamp)
+                self._submit(-self._gross, data, broker, timestamp)
         elif self._target > 0.0:
             if close <= upper or close < vwap:
                 self._submit(0.0, data, broker, timestamp)
@@ -239,6 +255,11 @@ class NoiseAreaStrategy(Strategy):
 
 def configure_strategy(contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
     """Instantiate the frozen noise-area rules for Engine execution."""
-    _ = contract
     validate_params(params)
-    return NoiseAreaStrategy()
+    gross = fundable_gross(contract.total_one_way_cost_decimal())
+    governance = contract.governance
+    if governance.allow_leverage or gross > float(governance.max_gross_leverage) + 1e-12:
+        # No leverage in this hypothesis, and the contract's own cap is the ceiling: a
+        # fundable size above it would be a leverage request arriving through the back door.
+        raise ValueError("contract does not admit a fundable unlevered size")
+    return NoiseAreaStrategy(gross=gross)

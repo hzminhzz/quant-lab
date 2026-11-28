@@ -113,6 +113,33 @@ def test_verified_migration_and_actual_runtime_preserve_history(installed):
     artifact.write_text("contract_id: SANDBOX_FIXTURE\n")
     assert (appliance.canonical / "contracts/sandbox" / artifact.name).read_bytes() == artifact.read_bytes()
     assert appliance.observe()["healthy"] is True
+    runtime = appliance.runtime(release)
+    # Native builder must write only to the actual canonical output bindings,
+    # without loosening raw-input containment or accepting nested symlinks.
+    (appliance.canonical / "contracts/sandbox/escape").symlink_to(appliance.home)
+    output_check = subprocess.run(
+        [str(appliance._python(release)), "-B", "-c", """
+from pathlib import Path, PurePosixPath
+from warden_evidence.dataset_builder.containment import (
+    assert_directory_contained, contained_join, SourceContainmentError,
+)
+import sys
+canonical = Path(sys.argv[1])
+for name in ("data/exploratory/sandbox", "contracts/sandbox/datasets"):
+    rel = PurePosixPath(name)
+    assert assert_directory_contained(Path.cwd(), rel, role="output") == canonical / rel
+for fn, name in ((assert_directory_contained, "contracts/sandbox/escape"),
+                 (contained_join, "data/exploratory/sandbox"),
+                 (assert_directory_contained, "contracts/sandbox/holdout")):
+    try:
+        fn(Path.cwd(), PurePosixPath(name), role="fixture")
+    except SourceContainmentError:
+        pass
+    else:
+        raise AssertionError("unsafe path accepted: " + name)
+""", str(appliance.canonical)], cwd=runtime, env=appliance._env(runtime),
+        capture_output=True, text=True, check=False, timeout=60)
+    assert output_check.returncode == 0, output_check.stderr
     assert history(db) == before
     assert appliance.transition(release, request_id="first") == result
     assert [e["kind"] for e in appliance.history()].count("transition-intent") == 1

@@ -136,8 +136,9 @@ def test_lost_supervisor_after_dispatch_recovers_only_after_session_exit(tiny_re
         "import os,sys,time,json,subprocess; from pathlib import Path;"
         + ("p=subprocess.Popen([sys.executable,'-B','-c','import time; time.sleep(30)']);"
            if descendant else "p=None;")
-        + f"Path({str(marker)!r}).write_text(json.dumps([os.getpid(),p.pid if p else None]));"
-        + "time.sleep(30)"
+        + f"marker=Path({str(marker)!r}); pending=marker.with_suffix('.pending');"
+        + "pending.write_text(json.dumps([os.getpid(),p.pid if p else None]));"
+        + "os.replace(pending,marker); time.sleep(30)"
     )
     code = (
         "import sys; from warden_ops import job_runner; from warden_ops.process_limits import run_bounded;"

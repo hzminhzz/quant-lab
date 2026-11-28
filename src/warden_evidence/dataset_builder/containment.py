@@ -75,7 +75,28 @@ def contained_join(root: Path, relative: PurePosixPath, *, role: str) -> Path:
 
 
 def assert_directory_contained(root: Path, relative: PurePosixPath, *, role: str) -> Path:
-    """Resolve an output directory under ``root`` without creating it."""
+    """Resolve a local output or an exact active-appliance exploratory binding."""
+    relative = canonical_source_path(relative.as_posix(), role=role)
+    home = os.environ.get("QUANT_LAB_APPLIANCE_HOME")
+    if home:
+        # The raw-input containment path is deliberately unchanged. Only the
+        # two output namespaces owned by the installed appliance can escape
+        # the immutable source checkout, and only to their canonical binding.
+        for binding in (PurePosixPath("data/exploratory"), PurePosixPath("contracts/sandbox")):
+            if relative.is_relative_to(binding):
+                from warden_ops.appliance import Appliance
+                from warden_ops.runtime_boundary import require_mutation_context
+
+                require_mutation_context(Path(root), Path(root) / "registry/registry.db")
+                canonical = Appliance(home).canonical
+                target = canonical / relative
+                assert_never_holdout(str(target), role=role)
+                path = canonical
+                for part in relative.parts:
+                    path /= part
+                    if path.is_symlink():
+                        raise SourceContainmentError(f"{role} has a nested or canonical symlink")
+                return target
     return contained_join(root, relative, role=role)
 
 

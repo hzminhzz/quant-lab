@@ -1,6 +1,8 @@
 # Making the behavioural preflight unskippable
 
-Status: **implemented** in `src/warden_ops/release.py`; awaits a release (protected file).
+Status: **in force.** Release `d2856baf121e4ed112e9be039c0383cd1a784b2b6ea14c4ff90b1b9fc44272b9`
+(commit `c2f79ed`) is ACTIVE, `verification_id 1ea3ea837303e377c61adb2bf895f8528eaf5adb47312363c096ff3c881bf8f3`,
+1520 tests / 0 failures / witness 2/2, ledger preserved across all 37 tables at schema 10.
 
 ## The gap
 
@@ -49,7 +51,7 @@ a rollback test. Treat it exactly like any other trust-root change — one ticke
 - The receipt is embedded in the candidate manifest as a `behaviour` block and is therefore part of
   `release_id`: the release identity changes when the evidence changes. `verify_candidate` re-validates
   the block, and still accepts older candidates that have none.
-- `allow_unverified_override=True` is the only bypass, and it records `status: unverified_override` in
+- `allow_unverified_behaviour=True` is the only bypass, and it records `status: unverified_override` in
   the manifest for the life of the release. Bootstrap and the mechanism tests use it explicitly.
 - `tests/test_behaviour_receipt_gate.py` covers the four acceptance cases. The three historical
   fixtures are unchanged: `dca9d9f` and `e6492bf` produce red receipts, `4306974` a green one.
@@ -69,8 +71,17 @@ builder produces a candidate the current appliance cannot install.
 `appliance.py` itself does not compare key sets — it reads `source`, `dependency_lock_sha256` and the
 ledger range — so nothing else in the appliance needs to change with this.
 
-## Still to do before this is in force
+## Proved against the running appliance
 
-Commit → `build_candidate` with a receipt from the new preflight → `install` → `verify` → transition.
-Until that release is active, the old `build_candidate` is what runs, so the instruction to run the
-preflight by hand still applies: it costs ~21 s against a ~440 s verify.
+Four builds through the ACTIVE runtime (`current/src`), not the worktree:
+
+| Case | Result |
+|---|---|
+| no receipt | REFUSED — `candidate build requires a behavioural preflight receipt (uv run … preflight_behaviour.py …)` |
+| receipt with a stale digest | REFUSED — `behavioural receipt is for different module bytes (000000000000 != bf8a6339eade)` |
+| `allow_unverified_behaviour=True` | BUILT — manifest records `behaviour=unverified_override` |
+| live receipt for the current module | BUILT — manifest records `behaviour=verified` |
+
+The receipt used was produced by `preflight_behaviour.py` on the shipped R03 module and reports
+`synthetic_clock` 329 held bars / 1 entry and `real_train` 20 entries over 2,753 held bars on
+2022-10..12 bars.

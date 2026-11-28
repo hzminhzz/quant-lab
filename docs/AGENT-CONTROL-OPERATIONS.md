@@ -213,8 +213,7 @@ older receipt as satisfying the stronger gate.
 
 The lifecycle journal is operational evidence. It confers no research-intent approval, independent
 conformance, historical attestation, batch/read grant, contract promotion or trading authority.
-`read_signed_manifest_entry` and the existing scientific CLI gates are unchanged. Local hashes
-and readonly modes make no malicious-host-agent isolation claim. Never use sudo to bypass a
+The 2026-11-28 [exploratory owner-approval amendment](VENUE-POLICY.md) permits exact owner receipts for venue policy, intent and recording independent conformance. It does not change `read_signed_manifest_entry`, sealed access, promotion or qualification. The native compiler's sandbox contracts and manifests share the canonical state binding with exploratory Parquet; they are not release source. Local hashes and readonly modes make no malicious-host-agent isolation claim. Never use sudo to bypass a
 remaining host boundary.
 
 ## Verification and rehearsal tools

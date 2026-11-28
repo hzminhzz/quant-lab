@@ -32,7 +32,7 @@ criterion moved.
 
 The plan states the entry is "at the fundable gross 1/(1+2c) = 0.9998", reasoning that a cash account cannot
 buy 1.0x notional and still pay the round trip out of the same equity. The reasoning is right and the number is
-wrong: the entry fills at the **next** bar's open, so the size must also survive the gap between the decision
+wrong: the entry fills at the **next** bar's open, so the size must also survive the gap between the decision (this reason is corrected below)
 close and that open. At 0.9998 a real gap rejects the order and `allow_leverage=False` turns that into
 `LeveragePolicyError` — the run aborts rather than scoring (observed on 2022 bars at the first attempt).
 

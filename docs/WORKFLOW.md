@@ -121,10 +121,17 @@ free strategy.
 ```bash
 uv run --frozen warden spec-status experiments/active/<spec>.yaml --json
 uv run --frozen python scripts/preflight_trial.py experiments/active/<spec>.yaml
+uv run --frozen python scripts/preflight_behaviour.py experiments/active/<spec>.yaml --json
 ```
 
 Metadata preflight does not import/run the candidate or produce Sharpe, PnL,
-rankings or a scientific verdict. It does not admit an experiment.
+rankings or a scientific verdict. It does not admit an experiment, and it cannot
+see a module that never places an order. The behavioural preflight is the arm
+that does execute the strategy: a breakout day on a 24h grid built in the
+exchange's zone must produce a position and finish flat, and the tail of the
+training window must trade through the contract's own costs. It reads fills and
+positions only — never returns — and it never touches the validation or holdout
+window.
 
 | Recorded state | Current continuation |
 |---|---|

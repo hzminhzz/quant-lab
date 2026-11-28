@@ -93,6 +93,11 @@ class _AssetRules(_PolicyFields):
     allow_leverage: bool
     max_gross_leverage: Positive
     selection_groups: Annotated[dict[CadenceBucket, SelectionGroupID], Field(min_length=1)]
+    # An exact producer generation may retain observed flat zero-volume candles.
+    # Absence, a changed generation or a different source stays strict.
+    flat_zero_volume_generations: dict[
+        str, Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    ] = Field(default_factory=dict)
 
 
 class _Document(_PolicyFields):
@@ -115,6 +120,9 @@ class VenueRules:
     allow_leverage: bool
     max_gross_leverage: float
     selection_group_id: str
+    flat_zero_volume_generations: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +241,7 @@ def load_venue_policy(repo_root: Path = Path(".")) -> VenuePolicy:
                 row.allow_leverage,
                 row.max_gross_leverage,
                 group,
+                MappingProxyType(dict(row.flat_zero_volume_generations)),
             )
     return VenuePolicy(
         train_start=document.train_start,

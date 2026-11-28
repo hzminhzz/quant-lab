@@ -708,6 +708,12 @@ def _plan(
         else "tick_count_proxy"
     )
 
+    rules = policy.rules_for(requirement.asset_class, requirement.frequency)
+    retain_flat_zeros = all(
+        rules.flat_zero_volume_generations.get(dataset_keys[symbol])
+        == lake_symbols[symbol]["generation"]["generation_identity"]
+        for symbol in basket
+    )
     spec_document = {
         "schema_version": 1,
         "dataset_id": dataset_id,
@@ -756,7 +762,7 @@ def _plan(
         "quality_gate": {
             "max_abs_bar_return": MAX_ABS_BAR_RETURN[requirement.frequency],
             "mad_outlier_threshold": MAD_THRESHOLD,
-            "allow_zero_volume": False,
+            "allow_zero_volume": retain_flat_zeros,
             "explicit_anomaly_filters": [],
             "min_coverage_ratio": MIN_COVERAGE.get(
                 requirement.asset_class, MIN_COVERAGE["default"]
@@ -772,7 +778,6 @@ def _plan(
     }
     spec = parse_dataset_spec(spec_document)
 
-    rules = policy.rules_for(requirement.asset_class, requirement.frequency)
     contract = EvaluationContract(
         contract_id=contract_id,
         asset_class=requirement.asset_class,
@@ -1200,6 +1205,16 @@ def compile_data_requirement(
                 f"{offending} raw input rows are at or after the holdout fence "
                 f"{plan.fence.isoformat()}; a compile refuses rather than truncating them"
             )
+        if plan.spec.quality_gate.allow_zero_volume:
+            nonflat = (frame["volume"] == 0) & (
+                (frame["open"] != frame["high"]) | (frame["low"] != frame["high"])
+                | (frame["close"] != frame["high"])
+            )
+            if int(nonflat.sum()):
+                raise CompileRefused(
+                    f"{int(nonflat.sum())} non-flat zero-volume observations; "
+                    "the exact-generation policy permits flat observations only"
+                )
 
     outcome = build_dataset(
         plan.spec,

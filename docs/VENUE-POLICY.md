@@ -42,6 +42,18 @@ Costs must be finite; taker fee and slippage must be positive, funding may be ze
 The gross cap must be finite and positive and cannot exceed 1 without explicit
 leverage authorization. Unknown and duplicate keys are refused.
 
+An optional asset-class `flat_zero_volume_generations` mapping names an exact
+committed dataset key and its 64-hex generation identity. It permits the native
+exploratory compiler to retain provider-observed zero-volume candles only when
+all selected sources match that mapping and all zero-volume candles are flat
+(OHLC equal). A different generation, missing mapping, or non-flat zero-volume
+observation fails closed; the existing default remains strict. This uses the
+existing DatasetSpec zero-volume flag, records the observations in the quality
+report and never drops or invents volume. It does not change extreme-return,
+MAD, coverage, structural validation, or scientific admission gates. It does
+not establish that a zero-volume quote is executable liquidity. The policy
+owner must approve the exact new mapping before use.
+
 ## Trusted-appliance exploratory adoption
 
 The principal approves the exact policy bytes in chat; record the actual decision and digest in the protected receipt, then install and verify the exact committed source through the existing appliance lifecycle. No key, new service or ledger is needed. The ordinary compiler remains fenced, the native sandbox contract remains proxy-only, and prior selection debt is mapped additively before registration. Unmapped domains remain refused for new contracts. The initial policy deliberately covers only indices/intraday; its time boundaries are not a new holdout authorization.

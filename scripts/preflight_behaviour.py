@@ -25,6 +25,16 @@ Two checks, both module-agnostic, both able to fail:
 Neither check reads a return.  It counts fills and positions, and it never looks at the validation or
 holdout window.
 
+Proven red, not assumed: on this repository's own history the synthetic arm returns zero positions for
+``dca9d9f`` (entry weight 1.0 and a calendar-day session) and for ``e6492bf`` (the sizing fix, still
+calendar-day), and 329 held bars with one entry for ``4306974`` (the session fix).  A behavioural check
+that has never been red on a known-bad commit is a green light, not a gate — when the assertions are
+changed, re-run those three first.
+
+It is still invoked by hand, which is how the metadata preflight gets skipped.  Making it a precondition
+of ``build_candidate`` is a change to a protected file and is recorded, with the exact seam, in
+``.workspace/plans/behaviour-preflight-enforcement.md``.
+
 Usage::
 
     python scripts/preflight_behaviour.py experiments/active/hyp_2026_134.yaml --json

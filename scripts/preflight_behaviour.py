@@ -225,7 +225,12 @@ def preflight(
     if not spec.hypothesis_id:
         raise ValueError("Experiment spec must declare hypothesis_id")
     if not Path(db_path).is_file():
-        raise ValueError("Registry does not exist; preflight cannot create it")
+        # Runtime state is not tracked in git, so a worktree run finds no default registry. Say so,
+        # because the bare "does not exist" costs a diagnostic round trip every time it happens.
+        raise ValueError(
+            f"Registry does not exist at {Path(db_path).resolve()}; preflight cannot create it. "
+            "From a worktree pass --db <canonical checkout>/registry/registry.db"
+        )
     ledger = ReadOnlyResearchRegistry(db_path)
     hyp = ledger.read_hypothesis(spec.hypothesis_id)
     if hyp is None:

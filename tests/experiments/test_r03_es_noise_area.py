@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import polars as pl
 import pytest
 
 from warden.strategy_loader import load_module_from_path
@@ -33,8 +34,10 @@ class _StubBroker:
         return 1_000_000.0
 
 
-#: Overnight quotes sit at the session's flat price; the strategy must ignore them entirely.
-_OVERNIGHT_PRICE = 100.0
+#: Overnight quotes sit far away from the cash-session prices, so a module that forgets to gate on
+#: the session takes a visibly wrong session open and VWAP instead of an indistinguishable one. If
+#: this price were equal to the 09:30 open, the regression test below could not fail.
+_OVERNIGHT_PRICE = 50.0
 
 
 def _day_bars(day: date) -> Iterator[tuple[datetime, int | None]]:
@@ -142,8 +145,11 @@ def test_a_continuous_day_counts_only_the_cash_session() -> None:
     assert strategy._bars == r03.FULL_SESSION_MINUTES
     assert strategy._first_minute == r03.SESSION_OPEN_MINUTE
     assert strategy._last_minute == r03.SESSION_LAST_MINUTE
-    # The session open is the 09:30 bar's open, never the first quote of the local date.
+    # The session open is the 09:30 bar's open, never the first quote of the local date (50.0).
     assert strategy._open == pytest.approx(100.0)
+    # The VWAP proxy accumulates the 390 cash-session bars only, not the 1,440 of the local date.
+    assert strategy._cum_v == pytest.approx(100.0 * r03.FULL_SESSION_MINUTES)
+    assert strategy._cum_pv / strategy._cum_v > 101.0  # overnight quotes could only drag it down
     assert strategy._trading is False  # finished on leaving the session
     assert len(strategy._history) == 1  # a complete session is enrolled exactly once
 
@@ -228,6 +234,102 @@ def test_incomplete_history_blocks_the_first_entry() -> None:
     # entry is taken. The breakout day then completes and is enrolled, giving fourteen samples.
     assert len(strategy._history) == r03.WARMUP_SESSIONS
     assert strategy._executor.targets == []
+
+
+# --- Engine integration: the seam a recording executor cannot see -----------------------------
+
+
+def _engine_contract(val_start: datetime):
+    from datetime import timedelta as _td
+
+    from warden.contracts import EvaluationContract
+
+    return EvaluationContract(
+        contract_id="SANDBOX_INDICES_1M_7381EF383C",
+        asset_class="indices",
+        frequency="1m",
+        bars_per_year=375_429,
+        exploratory_data_path="data/exploratory/sandbox/r03_test.parquet",
+        holdout_data_path="data/exploratory/sandbox/r03_test_holdout.parquet",
+        train_start=val_start - _td(days=30),
+        val_start=val_start,
+        val_end=val_start + _td(days=60),
+        holdout_start=val_start + _td(days=60),
+        holdout_end=val_start + _td(days=90),
+        n_folds=4,
+        label_horizon_bars=1,
+        embargo_bars=1,
+        execution_delay_bars=1,
+        taker_fee_bps=0.5,
+        slippage_bps=1.5,
+        execution_mode="NEXT_BAR",
+    )
+
+
+#: Session-bar index of the 10:29 checkpoint decision (minute 629 -> index 59), and the fill bar
+#: after it (the 10:30 open). The jump must land on the decision bar, not on the fill bar.
+DECISION_INDEX, FILL_INDEX = 59, 60
+
+
+def _engine_panel(days, breakout_day, *, gap_open: float | None) -> tuple[pl.DataFrame, list]:
+    """A 24h minute grid over `days`; flat 100 except a breakout and an optional adverse gap."""
+    rows = []
+    for day in days:
+        for stamp, index in _day_bars(day):
+            px = _OVERNIGHT_PRICE if index is None else 100.0
+            if index is not None and day == breakout_day:
+                if index >= DECISION_INDEX:
+                    px = 103.0
+                if gap_open is not None and index == FILL_INDEX:
+                    px = gap_open
+            rows.append(
+                {
+                    "timestamp": stamp,
+                    "asset": "ES",
+                    "open": px,
+                    "high": px * 1.0005,
+                    "low": px * 0.9995,
+                    "close": px,
+                    "volume": 100.0,
+                }
+            )
+    frame = pl.DataFrame(rows).with_columns(pl.col("timestamp").cast(pl.Datetime("us", "UTC")))
+    return frame.sort("timestamp"), frame["timestamp"].sort().to_list()
+
+
+def test_engine_fill_lands_on_the_next_open_on_a_24h_grid() -> None:
+    """The seam a recording executor cannot see, on the shape the contract actually ships.
+
+    Pins that the order submitted on a completed checkpoint bar fills at the *next* bar's open, that
+    realised gross stays inside the cap, and that the book is flat inside the session. It does NOT
+    reproduce the funding abort: measured at gross 1.0 with gaps up to +288%, the executor self-sizes
+    against cash at fill time and never rejects, so a synthetic gap cannot stand in for that failure.
+    """
+    from warden.engine_sim import run_engine_strategy
+
+    days = [date(2024, 1, 8) + timedelta(days=offset) for offset in range(16)]
+    breakout_day = days[-1]
+    frame, stamps = _engine_panel(days, breakout_day, gap_open=106.0)
+    contract = _engine_contract(datetime(breakout_day.year, breakout_day.month, breakout_day.day,
+                                         tzinfo=UTC))
+    strategy = r03.configure_strategy(contract, {})
+    out = run_engine_strategy(
+        frame, strategy, stamps, ["ES"], contract, slice(0, len(stamps)),
+        cost_multiplier=1.0, delay_offset=0, allow_leverage=False,
+        allow_short_selling=True, max_gross_leverage=1.0,
+    )
+    held = out.positions
+    active = [i for i in range(held.shape[0]) if abs(float(held[i][0])) > 1e-9]
+    assert active, "the gap must not stop the entry from filling"
+    day_start = next(i for i, s in enumerate(stamps)
+                     if s.astimezone(r03.NEW_YORK).date() == breakout_day)
+    # Panel offset within the day = session open minute + session index.
+    assert active[0] == day_start + r03.SESSION_OPEN_MINUTE + FILL_INDEX
+    entry = stamps[active[0]].astimezone(r03.NEW_YORK)
+    assert (entry.hour, entry.minute) == (10, 30)
+    assert max(abs(float(held[i][0])) for i in range(held.shape[0])) <= 1.0
+    last = stamps[active[-1]].astimezone(r03.NEW_YORK)
+    assert (last.hour, last.minute) <= (15, 59)  # flat inside the session, never overnight
 
 
 class _Contract:

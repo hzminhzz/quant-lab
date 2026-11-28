@@ -48,11 +48,12 @@ FULL_SESSION_MINUTES = 390
 WARMUP_SESSIONS = 14
 FLATTEN_DECISION_MINUTE = 15 * 60 + 58  # decision taken on the completed 15:58 bar
 
-#: A cash account cannot buy 1.0x notional and still pay commission and slippage out of the
-#: same equity, and the entry fills at the *next* bar's open, so the size must also survive a
-#: gap between the decision close and that open. Both are funding facts, not signal choices:
-#: 0.95 leaves 5% headroom, roughly nineteen times the measured one-minute holding volatility,
-#: and is fixed before any outcome is observed. `fundable_gross` is the hard ceiling below it.
+#: A cash account cannot buy 1.0x notional and pay commission plus slippage out of the same equity:
+#: a 1.0 target is rejected outright, and `1/(1+2c)` = 0.9996 funds the round trip with *exactly*
+#: zero margin, so rounding or any marked move against the position still rejects the order. Both
+#: were observed on real bars. 0.95 is therefore a funding headroom constant, fixed before any
+#: outcome; `fundable_gross` below is the cost-only ceiling it sits under. It is not a gap hedge —
+#: the executor sizes against cash at fill time, so a price gap alone does not cause the rejection.
 ENTRY_GROSS = 0.95
 
 

@@ -84,3 +84,11 @@ Two honest qualifications:
 Nothing was deleted or rewritten. The refused candidate and its review, the amended implementation,
 the approved intent, the superseded sizing note, the Stage 1 tape and its digest, and the attempt row
 are all in `registry/registry.db` and under `.workspace/hypotheses/`.
+
+## Correction (2026-11-29)
+
+Amendment 01 originally attributed the 0.95 entry size to next-open gap risk. Measured afterwards: at
+`gross = 1.0` on a 24h grid, gaps of +3% to +288% to the fill bar all fill cleanly, because the executor sizes
+against cash at fill time. The real cause is cost and margin headroom — `1.0` is rejected outright and
+`1/(1+2c)` = 0.9996 leaves exactly zero margin. The constant stands; the stated reason in amendment 01 §2, the
+module comment and the hypothesis sizing row has been corrected.

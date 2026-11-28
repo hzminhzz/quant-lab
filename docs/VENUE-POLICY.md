@@ -54,6 +54,14 @@ MAD, coverage, structural validation, or scientific admission gates. It does
 not establish that a zero-volume quote is executable liquidity. The policy
 owner must approve the exact new mapping before use.
 
+The extreme-return and MAD *tolerances* are a separate, non-policy table: they
+live in `src/warden/compile.py` keyed by `(asset_class, frequency)`, are written
+into the dataset manifest's `quality_gate_report`, and only ever **retain** an
+observation a generic threshold would have refused — an equity index prints a
+multi-percent minute through a halt and keeps about one percent of its bars past
+eight robust sigma. They cannot admit a non-flat zero-volume bar, an unexplained
+row, or a bar beyond the domain bound; see `docs/DATA-REQUIREMENT.md`.
+
 ## Trusted-appliance exploratory adoption
 
 The principal approves the exact policy bytes in chat; record the actual decision and digest in the protected receipt, then install and verify the exact committed source through the existing appliance lifecycle. No key, new service or ledger is needed. The ordinary compiler remains fenced, the native sandbox contract remains proxy-only, and prior selection debt is mapped additively before registration. Unmapped domains remain refused for new contracts. The initial policy deliberately covers only indices/intraday; its time boundaries are not a new holdout authorization.

@@ -75,7 +75,7 @@ def installed(tmp_path, request):
     for name in ("data/exploratory", "cache", ".workspace/hypotheses"):
         (canonical / name).mkdir(parents=True, exist_ok=True)
     candidate = build_candidate(source, tmp_path / "candidates", ledger_min=SCHEMA_VERSION,
-                                ledger_max=SCHEMA_VERSION)
+                                ledger_max=SCHEMA_VERSION, allow_unverified_behaviour=True)
     python = Path(sys.executable)
     if getattr(request, "param", False):
         python = fixture_python(tmp_path / "environment")
@@ -254,7 +254,7 @@ def test_each_release_keeps_its_verified_environment_for_recovery(installed):
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
                     "commit", "-qm", "fixture second release"], cwd=source, check=True)
     candidate = build_candidate(source, appliance.home.parent / "candidates",
-                                ledger_min=SCHEMA_VERSION, ledger_max=SCHEMA_VERSION)
+                                ledger_min=SCHEMA_VERSION, ledger_max=SCHEMA_VERSION, allow_unverified_behaviour=True)
     python = fixture_python(appliance.home.parent / "next-environment")
     Appliance.install(home=appliance.home, source=source, candidate=Path(candidate["path"]),
                       canonical=appliance.canonical, python=python, writer_units=[])
@@ -338,7 +338,7 @@ def test_halt_and_reactivation_keep_newly_accrued_evidence(installed):
     assert appliance.observe()["healthy"] is False
     source = appliance.home.parent / "source"
     incompatible = build_candidate(source, appliance.home.parent / "candidates",
-                                   ledger_min=SCHEMA_VERSION - 1, ledger_max=SCHEMA_VERSION - 1)
+                                   ledger_min=SCHEMA_VERSION - 1, ledger_max=SCHEMA_VERSION - 1, allow_unverified_behaviour=True)
     Appliance.install(home=appliance.home, source=source, candidate=Path(incompatible["path"]),
                       canonical=appliance.canonical, python=appliance.python, writer_units=[])
     assert appliance.verify(incompatible["release_id"])["ok"]

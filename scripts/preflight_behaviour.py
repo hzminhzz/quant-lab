@@ -50,6 +50,7 @@ Exit codes: 0 pass, 3 fail (including "cannot resolve", which is a failure, not 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import sys
@@ -249,6 +250,9 @@ def preflight(
         "contract_id": contract.contract_id,
         "hypothesis_id": spec.hypothesis_id,
         "strategy_module": str(module_path.relative_to(root)),
+        # The binding `build_candidate` recomputes: a receipt for other bytes of the same path is
+        # refused, which is the ordinary way this gate would be bypassed by accident.
+        "strategy_source_sha256": hashlib.sha256(module_path.read_bytes()).hexdigest(),
         "checks": {},
     }
     report["checks"]["synthetic_clock"] = check_synthetic_clock(contract, module, params)

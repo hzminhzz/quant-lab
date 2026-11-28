@@ -1,6 +1,6 @@
 # Making the behavioural preflight unskippable
 
-Status: **open, not started.** Needs a protected-file change and an appliance release.
+Status: **implemented** in `src/warden_ops/release.py`; awaits a release (protected file).
 
 ## The gap
 
@@ -40,7 +40,37 @@ a rollback test. Treat it exactly like any other trust-root change — one ticke
 4. Re-run the three historical fixtures — `dca9d9f` and `e6492bf` must produce a red receipt, `4306974` a
    green one — and confirm the build refuses for the first two.
 
-## Interim, until it lands
+## What landed
 
-Run `scripts/preflight_behaviour.py` before every `build_candidate`; it costs ~21 s against a ~440 s
-verify. The instruction lives in the `warden-strategy-authoring` skill and in `docs/WORKFLOW.md`.
+- `build_candidate` takes `behaviour_receipt` and refuses without it, naming the command that produces
+  one. `_validate_behaviour_receipt` binds the receipt to the module's **recomputed** digest, so a
+  receipt for an earlier revision of the same path is refused — the ordinary way this gate would be
+  bypassed by accident.
+- The receipt is embedded in the candidate manifest as a `behaviour` block and is therefore part of
+  `release_id`: the release identity changes when the evidence changes. `verify_candidate` re-validates
+  the block, and still accepts older candidates that have none.
+- `allow_unverified_override=True` is the only bypass, and it records `status: unverified_override` in
+  the manifest for the life of the release. Bootstrap and the mechanism tests use it explicitly.
+- `tests/test_behaviour_receipt_gate.py` covers the four acceptance cases. The three historical
+  fixtures are unchanged: `dca9d9f` and `e6492bf` produce red receipts, `4306974` a green one.
+
+## Release ordering — this change cannot be bootstrapped by itself
+
+`verify_candidate` is the only strict validator of the candidate manifest, and the **installed** appliance
+carries its own copy at `quant-lab-appliance/current/src/warden_ops/release.py`, which still demands an
+exact key set. A candidate built by the *new* builder always carries a `behaviour` block, so the *old*
+verifier refuses it with `unsupported candidate contract` — a message that says nothing about the cause.
+
+Consequence: the first release containing this change must be built with the **appliance's** own
+`build_candidate` (old, key-set-strict), against the new source tree. Only after that release is ACTIVE
+does the new builder exist on the path the recipe tells you to use. Building the upgrade with the new
+builder produces a candidate the current appliance cannot install.
+
+`appliance.py` itself does not compare key sets — it reads `source`, `dependency_lock_sha256` and the
+ledger range — so nothing else in the appliance needs to change with this.
+
+## Still to do before this is in force
+
+Commit → `build_candidate` with a receipt from the new preflight → `install` → `verify` → transition.
+Until that release is active, the old `build_candidate` is what runs, so the instruction to run the
+preflight by hand still applies: it costs ~21 s against a ~440 s verify.

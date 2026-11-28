@@ -131,7 +131,8 @@ that does execute the strategy: a breakout day on a 24h grid built in the
 exchange's zone must produce a position and finish flat, and the tail of the
 training window must trade through the contract's own costs. It reads fills and
 positions only — never returns — and it never touches the validation or holdout
-window.
+window. A candidate whose build has no passing receipt bound to its module digest is refused, so
+this is a precondition of the release rather than a convention.
 
 | Recorded state | Current continuation |
 |---|---|

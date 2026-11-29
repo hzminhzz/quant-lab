@@ -145,6 +145,17 @@ def test_unset_store_uses_sibling(tmp_path, monkeypatch, lake_spec):
     assert adapter.load(lake_spec).frame["close"].to_list() == [1.30]
 
 
+def test_unset_store_falls_back_to_quant_sibling(tmp_path, monkeypatch):
+    from warden.lake_root import resolve_lake_root
+
+    workspace = tmp_path / "quant-lab-work"
+    workspace.mkdir()
+    quant_store = tmp_path / "quant" / "ml4t-data" / ".data" / "store"
+    quant_store.mkdir(parents=True)
+    monkeypatch.delenv("ML4T_DATA_STORE", raising=False)
+    assert resolve_lake_root(workspace) == quant_store.resolve()
+
+
 def test_lake_parquet_reader_must_be_injected(tmp_path, monkeypatch):
     monkeypatch.setenv("ML4T_DATA_STORE", str(tmp_path))
     with pytest.raises(AdapterError, match="requires an injected parquet_reader"):

@@ -159,7 +159,7 @@ def cmd_verify_causality(args: argparse.Namespace, runner: ExperimentRunner) -> 
     return 0 if proof["verified"] else 1
 
 
-def _get_runner(readonly: bool = False):
+def _get_runner(readonly: bool = False, *, auto_preflight: bool = False):
     global ExperimentRunner
     if ExperimentRunner is None:
         from warden.runner import ExperimentRunner as _ExperimentRunner
@@ -168,8 +168,12 @@ def _get_runner(readonly: bool = False):
     if readonly:
         from warden_ops.readonly import ReadOnlyResearchRegistry
 
-        return ExperimentRunner(registry=ReadOnlyResearchRegistry(Path("registry/registry.db")))
-    return ExperimentRunner()
+        runner = ExperimentRunner(registry=ReadOnlyResearchRegistry(Path("registry/registry.db")))
+    else:
+        runner = ExperimentRunner()
+    if auto_preflight:
+        runner.auto_preflight = True
+    return runner
 
 
 def cmd_verify(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
@@ -348,10 +352,10 @@ def _register_hypothesis_on_cli_path(
     historical behaviour and the governance row records ``group_source="contract"``, so a
     reader can tell a contract-declared group from a policy-mapped one.
     """
+    from warden.contract_source import is_sandbox_contract
     from warden.contracts import canonical_json
     from warden.registry import ContractSelectionGroupError
     from warden_ops.venue_policy import SelectionGroupResolutionError, load_venue_policy
-    from warden.contract_source import is_sandbox_contract
 
     try:
         if is_sandbox_contract(runner.repo_root, contract.contract_id):
@@ -484,19 +488,25 @@ def cmd_qualify(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
 
 
 def _human_approved(args: argparse.Namespace, policy_key: str | None = None) -> bool:
-    """Human-only gates need their explicit flag, or the human-held signing key."""
+    """Human-only gates need their explicit flag, or an allowed exploratory/terminal path."""
     key = policy_key or args.subcommand
     if key in {"approve-research-intent", "record-conformance"} and (
-            getattr(args, "preview", False) or getattr(args, "owner_approval", None)):
-        # Preview is read-only; receipt admission validates the exact resolved subject
-        # inside the existing registry transaction. Neither applies to holdout actions.
+            getattr(args, "preview", False)
+            or getattr(args, "owner_approval", None)
+            or getattr(args, "auto_exploratory", False)):
+        # Preview is read-only; owner_approval and auto_exploratory validate exploratory
+        # Stage 1-3 subjects without granting holdout access.
         return True
+    if key == "close-hypothesis" and getattr(args, "auto_terminal", False):
+        # Agents may close already-terminal REJECTED/EXHAUSTED hypotheses without human
+        # tokens; terminal.close() enforces immutable ledger evidence & zero open claims.
+        return getattr(args, "status", None) in {"REJECTED", "EXHAUSTED"}
     if key in {"approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch"}:
         expected = {"approve-research-intent": "YES_APPROVE_INTENT",
                     "record-conformance": "YES_RECORD_REVIEW",
                     "close-hypothesis": "YES_CLOSE_HYPOTHESIS",
                     "authorize-holdout-batch": "YES_AUTHORIZE_HOLDOUT_BATCH"}[key]
-        return os.environ.get("WARDEN_NON_INTERACTIVE") != "1" and args.human_confirm == expected
+        return os.environ.get("WARDEN_NON_INTERACTIVE") != "1" and getattr(args, "human_confirm", None) == expected
     flags = {
         "qualify": "unseal_holdout",
         "generate-manifest": "human_approve_manifest",
@@ -1139,6 +1149,8 @@ def build_parser() -> argparse.ArgumentParser:
     intent_approval = intent.add_mutually_exclusive_group(required=True)
     intent_approval.add_argument("--human-confirm")
     intent_approval.add_argument("--owner-approval", help="Exact local owner decision receipt JSON.")
+    intent_approval.add_argument("--auto-exploratory", action="store_true",
+                                 help="Autonomous exploratory Stage 1-3 intent; never authorizes holdout.")
     intent_approval.add_argument("--preview", action="store_true", help="Read-only exact approval subject.")
     review = s.add_parser("record-conformance")
     review.add_argument("spec_yaml")
@@ -1147,6 +1159,8 @@ def build_parser() -> argparse.ArgumentParser:
     review_approval = review.add_mutually_exclusive_group(required=True)
     review_approval.add_argument("--human-confirm")
     review_approval.add_argument("--owner-approval", help="Exact local owner decision receipt JSON.")
+    review_approval.add_argument("--auto-exploratory", action="store_true",
+                                 help="Autonomous exploratory Stage 1-3 conformance; never authorizes holdout.")
     review_approval.add_argument("--preview", action="store_true", help="Read-only exact approval subject.")
     s.add_parser("describe-candidate").add_argument("spec_yaml")
     close = s.add_parser("close-hypothesis")
@@ -1155,13 +1169,23 @@ def build_parser() -> argparse.ArgumentParser:
                        choices=["REJECTED", "INCONCLUSIVE", "EXHAUSTED", "EARLY_STOPPED"])
     close.add_argument("--reason", required=True)
     close.add_argument("--principal", required=True)
-    close.add_argument("--human-confirm", required=True)
-    for name in ["verify", "screen", "backtest"]: s.add_parser(name).add_argument("spec_yaml")
+    close_approval = close.add_mutually_exclusive_group(required=True)
+    close_approval.add_argument("--human-confirm")
+    close_approval.add_argument("--auto-terminal", action="store_true",
+                                help="Autonomously close already-terminal REJECTED/EXHAUSTED hypotheses.")
+    for name in ["verify", "backtest"]:
+        s.add_parser(name).add_argument("spec_yaml")
+    scr = s.add_parser("screen")
+    scr.add_argument("spec_yaml")
+    scr.add_argument("--auto-preflight", action=argparse.BooleanOptionalAction, default=True,
+                     help="Auto-run scripts/preflight_behaviour.py if receipt is missing or stale.")
     adv = s.add_parser("advance")
     adv.add_argument("spec_yaml", nargs="?", default=None)
     adv.add_argument("--hypothesis", default="")
     adv.add_argument("--pending", action="store_true")
     adv.add_argument("--dir", default="experiments/active")
+    adv.add_argument("--auto-preflight", action=argparse.BooleanOptionalAction, default=True,
+                     help="Auto-run scripts/preflight_behaviour.py if receipt is missing or stale.")
     s.add_parser("audit-check").add_argument("--run-id", required=True)
     s.add_parser("spec-status").add_argument("spec_yaml")
     for name in ("attempt-status", "reconcile-attempt", "verify-causality"):
@@ -1410,9 +1434,15 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"REFUSED: {exc}", file=sys.stderr)
                         code = 2
                         return code
-                    runner = _get_runner(readonly=False)
+                    runner = _get_runner(
+                        readonly=False,
+                        auto_preflight=bool(getattr(args, "auto_preflight", False)),
+                    )
             else:
-                runner = _get_runner(readonly=False)
+                runner = _get_runner(
+                    readonly=False,
+                    auto_preflight=bool(getattr(args, "auto_preflight", False)),
+                )
             cmds = {"status": cmd_status, "verify": cmd_verify, "screen": cmd_screen, "backtest": cmd_backtest, "advance": cmd_advance, "audit-check": cmd_audit_check, "continue": cmd_continue, "qualify": cmd_qualify,
                     "attempt-status": cmd_attempt_status, "reconcile-attempt": cmd_attempt_status, "verify-causality": cmd_verify_causality,
                     "reconcile-screen": cmd_reconcile_screen,

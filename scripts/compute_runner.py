@@ -7,6 +7,7 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -26,6 +27,8 @@ DEFAULT_HIGH_MEM = True
 FORBIDDEN_PATH_PARTS = frozenset({"holdout", "private"})
 EXCLUDED_CODE_PARTS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"})
 MANIFEST_FILENAME = "slice_manifest.json"
+TIER1_RECEIPT_LOG = "tier1_sweep_receipts.jsonl"
+SWEEP_METRICS_FILENAME = "sweep_metrics.json"
 VALID_SPLITS = frozenset({"train", "exploratory"})
 
 
@@ -155,12 +158,21 @@ class JobSpec:
     session_pool: str | None = None
     timeout_s: int = 600
     pip_packages: list[str] = dataclasses.field(default_factory=list)
+    n_cells: int = 1
+    k_eff_tier1: float | None = None
+    registry_db: str | None = None
 
     def __post_init__(self) -> None:
         if (self.market or "").strip() and (self.contract or "").strip():
             raise ValueError("JOBSPEC_CONFLICT: specify either 'market' or 'contract', not both")
         if self.split not in VALID_SPLITS:
             raise ValueError(f"INVALID_SPLIT:{self.split}: expected one of {sorted(VALID_SPLITS)}")
+        if type(self.n_cells) is not int or self.n_cells < 1:
+            raise ValueError(f"INVALID_N_CELLS:{self.n_cells}: must be int >= 1")
+        if self.k_eff_tier1 is not None:
+            kf = float(self.k_eff_tier1)
+            if not math.isfinite(kf) or kf < 0.0 or kf > float(self.n_cells) + 1e-9:
+                raise ValueError(f"INVALID_K_EFF_TIER1:{kf}: must lie in [0, {self.n_cells}]")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> JobSpec:
@@ -178,6 +190,11 @@ class JobSpec:
             session_pool=data.get("session_pool"),
             timeout_s=int(data.get("timeout_s", 600)),
             pip_packages=[str(p) for p in data.get("pip_packages", [])],
+            n_cells=int(data.get("n_cells", 1)),
+            k_eff_tier1=(
+                float(data["k_eff_tier1"]) if data.get("k_eff_tier1") is not None else None
+            ),
+            registry_db=str(data["registry_db"]) if data.get("registry_db") is not None else None,
         )
 
     @classmethod
@@ -203,14 +220,14 @@ def _fence_train_parquet(source_path: Path, val_start_iso: str, dest_dir: Path) 
     return out_path
 
 
-def _resolve_job_slices(
+def _resolve_job_context(
     spec: JobSpec, repo_root: Path, *, work_dir: Path | None = None
-) -> list[DatasetSliceSpec]:
-    """Resolve explicit dataset_slices plus any ``market`` or ``contract`` MarketSnapshot."""
+) -> tuple[list[DatasetSliceSpec], dict[str, str]]:
+    """Resolve explicit dataset_slices plus MarketSnapshot metadata for sweep receipts."""
     slices = list(spec.dataset_slices)
     selector = (spec.market or spec.contract or "").strip()
     if not selector:
-        return slices
+        return slices, {}
 
     try:
         from warden.snapshot import resolve_market_snapshot
@@ -242,7 +259,204 @@ def _resolve_job_slices(
 
     if snap.contract_id not in {s.dataset_id for s in slices}:
         slices.append(DatasetSliceSpec(dataset_id=snap.contract_id, source_path=staged_path))
+    meta = {
+        "contract_id": str(snap.contract_id),
+        "selection_group_id": str(snap.selection_group_id or f"{snap.asset_class}:{snap.frequency}"),
+        "dataset_sha256": str(snap.data_snapshot_sha256 or _sha256_file(source_path)),
+    }
+    return slices, meta
+
+
+def _resolve_job_slices(
+    spec: JobSpec, repo_root: Path, *, work_dir: Path | None = None
+) -> list[DatasetSliceSpec]:
+    """Resolve explicit dataset_slices plus any ``market`` or ``contract`` MarketSnapshot."""
+    slices, _ = _resolve_job_context(spec, repo_root, work_dir=work_dir)
     return slices
+
+
+def _code_and_command_sha256(repo_root: Path, code_paths: list[str], command: list[str]) -> str:
+    """Deterministic SHA-256 over ALL staged code files AND exact CLI command arguments.
+
+    Binding both code bytes and command arguments ensures two runs of the same script
+    with different CLI flags (e.g. ``--seed 1`` vs ``--seed 2``) never collide.
+    """
+    entries: list[list[str]] = []
+    for raw in sorted(code_paths):
+        src = (repo_root / raw).resolve()
+        _assert_safe_path(src, role="code")
+        if src.is_file():
+            entries.append([Path(raw).as_posix(), _sha256_file(src)])
+        elif src.is_dir():
+            for item in sorted(src.rglob("*")):
+                if any(part in EXCLUDED_CODE_PARTS for part in item.parts):
+                    continue
+                if item.is_file():
+                    _assert_safe_path(item, role="code")
+                    rel = (Path(raw) / item.relative_to(src)).as_posix()
+                    entries.append([rel, _sha256_file(item)])
+    payload = {"code": entries, "command": list(command)}
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _effective_rank_from_matrix(matrix_raw: Any) -> float | None:
+    """Compute correlation-adjusted effective trials via native ``ml4t-diagnostic``."""
+    import numpy as np
+    from ml4t.diagnostic.evaluation.stats import deflated_sharpe_ratio
+
+    mat = np.asarray(matrix_raw, dtype=float)
+    if mat.ndim != 2 or mat.shape[0] < 5 or mat.shape[1] < 1 or not np.isfinite(mat).all():
+        return None
+    valid_cols = np.std(mat, axis=0, ddof=1) > 1e-12
+    n_valid = int(np.sum(valid_cols))
+    if n_valid == 0:
+        return None
+    if n_valid == 1:
+        return 1.0
+    valid_mat = mat[:, valid_cols]
+    res = deflated_sharpe_ratio(
+        valid_mat,
+        periods_per_year=252,
+        correlation_method="effective_rank",
+    )
+    return float(res.n_trials_effective)
+
+
+def _write_receipt_exclusive(path: Path, payload_bytes: bytes) -> None:
+    """Write an immutable per-sweep receipt via ``O_EXCL``; never overwrite differing bytes."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(path, flags, 0o644)
+    except FileExistsError as exc:
+        if path.read_bytes() == payload_bytes:
+            return
+        raise FileExistsError(
+            f"Tier-1 receipt {path} already exists with different bytes; receipts are append-only"
+        ) from exc
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def _emit_tier1_sweep_receipt(
+    *,
+    spec: JobSpec,
+    backend: str,
+    out_dir: Path,
+    slice_digests: dict[str, str],
+    exit_code: int,
+    repo_root: Path,
+    snapshot_meta: dict[str, str],
+) -> dict[str, Any]:
+    """Emit append-only Tier-1 sweep receipt files and optionally persist under mutation_lease."""
+    n_cells = int(spec.n_cells)
+    k_eff = spec.k_eff_tier1
+
+    metrics_file = out_dir / SWEEP_METRICS_FILENAME
+    if metrics_file.is_file():
+        try:
+            sweep_doc = json.loads(metrics_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            sweep_doc = {}
+        if isinstance(sweep_doc, dict):
+            if sweep_doc.get("n_cells") is not None:
+                n_cells = max(n_cells, int(sweep_doc["n_cells"]))
+            if "returns_matrix" in sweep_doc:
+                eff = _effective_rank_from_matrix(sweep_doc["returns_matrix"])
+                if eff is not None:
+                    k_eff = eff
+            elif sweep_doc.get("k_eff_tier1") is not None:
+                k_eff = float(sweep_doc["k_eff_tier1"])
+
+    if k_eff is None:
+        k_eff = min(float(n_cells), max(1.0, math.sqrt(float(n_cells))))
+    k_eff = min(float(n_cells), max(0.0, float(k_eff)))
+
+    raw_cid = snapshot_meta.get("contract_id") or (
+        next(iter(sorted(slice_digests))) if slice_digests else "TIER1_UNBOUND"
+    )
+    contract_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_cid)).strip("_") or "TIER1_UNBOUND"
+    selection_group_id = snapshot_meta.get("selection_group_id") or f"TIER1:{contract_id}"
+    dataset_sha256 = snapshot_meta.get("dataset_sha256") or hashlib.sha256(
+        json.dumps(slice_digests, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    code_sha256 = _code_and_command_sha256(repo_root, spec.code_paths, spec.command)
+
+    sweep_id = "SWP-" + hashlib.sha256(
+        json.dumps(
+            [
+                spec.job_id,
+                selection_group_id,
+                contract_id,
+                n_cells,
+                round(k_eff, 8),
+                code_sha256,
+                dataset_sha256,
+            ],
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()[:24]
+
+    receipt_path = out_dir / f"tier1_sweep_receipt_{sweep_id}.json"
+    receipt: dict[str, Any] = {
+        "schema_version": 1,
+        "sweep_id": sweep_id,
+        "job_id": spec.job_id,
+        "backend": backend,
+        "split": spec.split,
+        "selection_group_id": selection_group_id,
+        "contract_id": contract_id,
+        "n_cells": n_cells,
+        "k_eff_tier1": round(k_eff, 6),
+        "code_sha256": code_sha256,
+        "dataset_sha256": dataset_sha256,
+        "slice_digests": dict(slice_digests),
+        "exit_code": int(exit_code),
+        "receipt_path": str(receipt_path),
+    }
+
+    payload_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    _write_receipt_exclusive(receipt_path, payload_bytes)
+    with (out_dir / TIER1_RECEIPT_LOG).open("a", encoding="utf-8") as log_handle:
+        log_handle.write(
+            json.dumps({**receipt, "recorded_at": time.time()}, sort_keys=True) + "\n"
+        )
+        log_handle.flush()
+        os.fsync(log_handle.fileno())
+
+    db_target = spec.registry_db or os.environ.get("WARDEN_TIER1_RECORD_DB", "").strip()
+    if db_target:
+        src_dir = str((repo_root / "src").resolve())
+        if src_dir not in sys.path:
+            sys.path.insert(0, src_dir)
+        from warden.lease import mutation_lease
+        from warden.registry import ResearchRegistry
+        from warden_ops.runtime_boundary import require_mutation_context
+
+        db_path = Path(db_target)
+        with mutation_lease(db_path):
+            require_mutation_context(repo_root, db_path)
+            reg = ResearchRegistry(db_path)
+            reg.record_tier1_sweep(
+                selection_group_id=selection_group_id,
+                contract_id=contract_id,
+                n_cells=n_cells,
+                k_eff_tier1=k_eff,
+                code_sha256=code_sha256,
+                dataset_sha256=dataset_sha256,
+                sweep_id=sweep_id,
+            )
+        receipt["recorded_in_registry"] = str(db_path.resolve())
+
+    return receipt
 
 
 @dataclasses.dataclass
@@ -265,6 +479,7 @@ class RunResult:
     output_dir: str
     telemetry: RunTelemetry
     slice_digests: dict[str, str]
+    tier1_sweep_receipt: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -316,7 +531,7 @@ class LocalRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-local-{_sanitize_name(spec.job_id)}-") as tmp:
-            resolved_slices = _resolve_job_slices(spec, self.repo_root, work_dir=Path(tmp))
+            resolved_slices, snap_meta = _resolve_job_context(spec, self.repo_root, work_dir=Path(tmp))
             slices_root = Path(tmp) / "slices"
             slices_root.mkdir(parents=True, exist_ok=True)
             t_data0 = time.monotonic()
@@ -344,6 +559,15 @@ class LocalRunner:
             (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""),
             encoding="utf-8",
         )
+        receipt = _emit_tier1_sweep_receipt(
+            spec=spec,
+            backend="local",
+            out_dir=out_dir,
+            slice_digests=slice_digests,
+            exit_code=proc.returncode,
+            repo_root=self.repo_root,
+            snapshot_meta=snap_meta,
+        )
         t_total_s = time.monotonic() - t0
         return RunResult(
             job_id=spec.job_id,
@@ -361,6 +585,7 @@ class LocalRunner:
                 hardware={"cpus": os.cpu_count()},
             ),
             slice_digests=slice_digests,
+            tier1_sweep_receipt=receipt,
         )
 
 
@@ -586,7 +811,7 @@ class ColabRunner:
 
         with tempfile.TemporaryDirectory(prefix=f"ql-colab-{safe_job}-") as tmp_str:
             tmp = Path(tmp_str)
-            resolved_slices = _resolve_job_slices(spec, self.repo_root, work_dir=tmp)
+            resolved_slices, snap_meta = _resolve_job_context(spec, self.repo_root, work_dir=tmp)
             effective_spec = dataclasses.replace(spec, dataset_slices=resolved_slices)
             if spec.session_pool:
                 pool_dir = self.repo_root / ".workspace" / "colab_pools"
@@ -669,6 +894,15 @@ class ColabRunner:
         else:
             status = {"exit_code": exec_proc.returncode, "t_env_s": 0.0, "t_compute_s": 0.0, "hardware": {}}
 
+        receipt = _emit_tier1_sweep_receipt(
+            spec=spec,
+            backend="colab",
+            out_dir=out_dir,
+            slice_digests=slice_digests,
+            exit_code=int(status["exit_code"]),
+            repo_root=self.repo_root,
+            snapshot_meta=snap_meta,
+        )
         t_total_s = time.monotonic() - t0
         return RunResult(
             job_id=spec.job_id,
@@ -686,6 +920,7 @@ class ColabRunner:
                 hardware=dict(status.get("hardware", {})),
             ),
             slice_digests=slice_digests,
+            tier1_sweep_receipt=receipt,
         )
 
 
@@ -696,6 +931,12 @@ def main(argv: list[str] | None = None) -> int:
     run_p = sub.add_parser("run", help="Execute a JobSpec JSON file")
     run_p.add_argument("--backend", choices=("local", "colab"), default=DEFAULT_BACKEND)
     run_p.add_argument("--spec", type=Path, required=True)
+    run_p.add_argument(
+        "--record-db",
+        type=Path,
+        default=None,
+        help="Optional Warden registry.db path to persist tier1_sweep_receipt under mutation_lease.",
+    )
 
     stop_p = sub.add_parser("stop", help="Stop a pooled Colab session")
     stop_p.add_argument("--session", required=True)
@@ -708,6 +949,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     spec = JobSpec.from_json(args.spec)
+    if args.record_db is not None and not spec.registry_db:
+        spec = dataclasses.replace(spec, registry_db=str(args.record_db))
     runner: LocalRunner | ColabRunner = LocalRunner() if args.backend == "local" else ColabRunner()
     result = runner.run(spec)
     print(json.dumps(result.to_dict(), indent=2))

@@ -20,6 +20,25 @@ if TYPE_CHECKING:
 MARKET = "verified_market"
 DEFAULT_SIMULATION_EPOCH = "legacy_matrix"
 ENGINE_SIMULATION_EPOCH = "ml4t_backtest_engine_v1"
+
+# Gate semantic versions (distinct from simulation_epoch because ml4t.backtest.Engine
+# fill/cost mechanics remain ml4t_backtest_engine_v1 while statistical gates advance).
+GATE_VERSION_V1 = "gates_v1"
+GATE_VERSION_V2 = "gates_v2"
+ACTIVE_GATE_VERSION = GATE_VERSION_V2
+
+# Canonical Stage 3 v2 verdict vocabulary (PR-1/PR-2/PR-3)
+STANDALONE_CANDIDATE = "STANDALONE_CANDIDATE"
+PORTFOLIO_SLEEVE_CANDIDATE = "PORTFOLIO_SLEEVE_CANDIDATE"
+OVERLAY_CANDIDATE = "OVERLAY_CANDIDATE"
+UNDERPOWERED_PASS = "UNDERPOWERED_PASS"
+CANDIDATE_VERDICTS = frozenset({
+    "CANDIDATE_FOR_QUALIFICATION",
+    STANDALONE_CANDIDATE,
+    PORTFOLIO_SLEEVE_CANDIDATE,
+    OVERLAY_CANDIDATE,
+})
+
 FREQUENCY_BAR_DURATION: dict[str, timedelta] = {
     "1m": timedelta(minutes=1),
     "5m": timedelta(minutes=5),
@@ -621,6 +640,10 @@ class ExperimentResult:
     stress_1p5_cost_sharpe: float | None = None
     strategy_code_sha256: str = ""
     simulation_epoch: str = DEFAULT_SIMULATION_EPOCH
+    gate_version: str = field(
+        default=GATE_VERSION_V1,
+        metadata={"sqlite_type": "TEXT NOT NULL DEFAULT 'gates_v1'"},
+    )
 
     def to_dict(self):
         return asdict(self)

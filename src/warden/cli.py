@@ -28,7 +28,7 @@ ExperimentRunner: Any = None
 MANIFEST_FILE = ".warden_manifest.sha256"
 WORKTREE_OK = "Worktree integrity verified: protected contracts, warden core, and AST boundaries intact."
 UNTRUSTED_SOURCE = re.compile(r"substack|medium|twitter|x\.com|blog|http", re.IGNORECASE)
-MUTATING_COMMANDS = frozenset({"register-hypothesis", "approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch", "verify", "screen", "backtest", "advance", "audit-check", "handoff", "qualify", "generate-manifest", "reconcile-attempt", "reconcile-screen"})
+MUTATING_COMMANDS = frozenset({"register-hypothesis", "record-tier1-sweep", "approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch", "verify", "screen", "backtest", "advance", "audit-check", "handoff", "qualify", "generate-manifest", "reconcile-attempt", "reconcile-screen"})
 # ``advance`` mutates one spec at a time, so it takes the lease per spec instead of
 # holding it across a ``--pending`` batch (issue #101).
 BATCH_LEASED_COMMANDS = MUTATING_COMMANDS - {"advance", "generate-manifest", "handoff"}
@@ -216,18 +216,44 @@ def cmd_screen(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
     import polars as pl
     import yaml
 
-    from warden.contracts import canonical_json
+    from warden.contracts import ContractValidationError, canonical_json, load_hypothesis
     from warden.leakage import CrossAssetLeakageError, LookaheadLeakageError
+    from warden.lifecycle import ContractLifecycleBlocked, load_lifecycle_registry
     from warden.protocols import LegacyStrategyProtocolError
     from warden.provenance import resolve_dataset
+    from warden.registry import ContractSelectionGroupError
+    from warden.runner import _resolve_hypothesis_file
     from warden.sandbox_seal import SandboxArtifactError
+    from warden_ops.venue_policy import SelectionGroupResolutionError, VenuePolicyError
 
+    spec_path = Path(args.spec_yaml)
     try:
-        report = runner.run_stage1_screen(Path(args.spec_yaml))
-    except SandboxArtifactError as exc:
+        raw_spec = yaml.safe_load(spec_path.read_text(encoding="utf-8")) or {}
+        if isinstance(raw_spec, dict) and raw_spec.get("hypothesis_id") and raw_spec.get("contract_id"):
+            hyp_id = str(raw_spec["hypothesis_id"])
+            if not runner.registry.hypothesis_exists(hyp_id):
+                hyp_file = _resolve_hypothesis_file(runner.repo_root, hyp_id, "")
+                if hyp_file is not None:
+                    hyp = load_hypothesis(hyp_file)
+                    if hyp.hypothesis_id != hyp_id or hyp.contract_id != str(raw_spec["contract_id"]):
+                        raise ValueError(
+                            f"Hypothesis file {hyp_file.name} does not match spec ({hyp_id}/{raw_spec['contract_id']})"
+                        )
+                    contract_reg = runner.resolve_active_contract(hyp.contract_id)
+                    load_lifecycle_registry(runner.repo_root).assert_open(contract_reg.contract_id)
+                    _register_contract_and_hypothesis(runner, contract_reg, hyp)
+        report = runner.run_stage1_screen(spec_path)
+    except (
+        SandboxArtifactError,
+        ContractLifecycleBlocked,
+        ContractSelectionGroupError,
+        SelectionGroupResolutionError,
+        VenuePolicyError,
+    ) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
     except (
+        ContractValidationError,
         LegacyStrategyProtocolError,
         LookaheadLeakageError,
         CrossAssetLeakageError,
@@ -350,44 +376,44 @@ def _record_advance_triage(repo: Path, outcomes: list[dict[str, Any]]) -> int:
     return new
 
 
+def _register_contract_and_hypothesis(
+    runner: _ExperimentRunnerType, contract: Any, hypothesis: Any
+) -> tuple[str, bool]:
+    """Single CLI registration owner enforcing sandbox policy-group mapping and debt joining."""
+    from warden.contract_source import is_sandbox_contract
+    from warden_ops.venue_policy import load_venue_policy
+
+    if is_sandbox_contract(runner.repo_root, contract.contract_id):
+        # The compiler fixes the policy group. Join legacy debt before any
+        # new sandbox hypothesis can become an independent search problem.
+        venue = load_venue_policy(runner.repo_root)
+        runner.registry.map_selection_groups(venue_policy=venue)
+        runner.registry.register_new_contract(contract, venue_policy=venue)
+    else:
+        runner.registry.register_contract(
+            contract, repo_root=runner.repo_root, policy_optional=True
+        )
+    runner.registry.register_hypothesis(hypothesis)
+    retro = hypothesis.is_retrospective_for(contract)
+    _, _, status = runner.registry.execution_hypothesis(
+        hypothesis.hypothesis_id, contract.contract_id, hypothesis.strategy_family
+    )
+    return status, retro
+
+
 def _register_hypothesis_on_cli_path(
     runner: _ExperimentRunnerType, contract: Any, hypothesis: Any, *, json_output: bool
 ) -> int:
-    """Register a contract + hypothesis the way the live CLI does (#113 review A6).
-
-    The signed venue policy is authoritative when it is trusted: the contract's declared
-    ``selection_group_id`` must equal the policy's mapping for its ``(asset_class, cadence)``
-    domain, and an unmapped domain is refused rather than invented.  When no policy is
-    trusted (the state of this tree until a human installs one) registration keeps its
-    historical behaviour and the governance row records ``group_source="contract"``, so a
-    reader can tell a contract-declared group from a policy-mapped one.
-    """
-    from warden.contract_source import is_sandbox_contract
+    """Register a contract + hypothesis the way the live CLI does (#113 review A6)."""
     from warden.contracts import canonical_json
     from warden.registry import ContractSelectionGroupError
-    from warden_ops.venue_policy import SelectionGroupResolutionError, load_venue_policy
+    from warden_ops.venue_policy import SelectionGroupResolutionError, VenuePolicyError
 
     try:
-        if is_sandbox_contract(runner.repo_root, contract.contract_id):
-            # The compiler fixes the policy group. Join legacy debt before any
-            # new sandbox hypothesis can become an independent search problem.
-            venue = load_venue_policy(runner.repo_root)
-            runner.registry.map_selection_groups(venue_policy=venue)
-            runner.registry.register_new_contract(contract, venue_policy=venue)
-        else:
-            runner.registry.register_contract(
-                contract, repo_root=Path("."), policy_optional=True
-            )
-    except (ContractSelectionGroupError, SelectionGroupResolutionError) as exc:
+        status, retro = _register_contract_and_hypothesis(runner, contract, hypothesis)
+    except (ContractSelectionGroupError, SelectionGroupResolutionError, VenuePolicyError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
-    runner.registry.register_hypothesis(hypothesis)
-    retro = hypothesis.is_retrospective_for(contract)
-    with runner.registry._connect() as conn:
-        st_row = conn.execute(
-            "SELECT status FROM hypotheses WHERE hypothesis_id=?", (hypothesis.hypothesis_id,)
-        ).fetchone()
-    status = st_row[0] if st_row else ("RETROSPECTIVE_REPLICATION_ONLY" if retro else "ACTIVE")
     payload = {**hypothesis.__dict__, "retrospective_replication_only": retro, "status": status}
     tag = f" [{status}]" if retro or status != "ACTIVE" else ""
     print(canonical_json(payload) if json_output
@@ -498,14 +524,15 @@ def cmd_qualify(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
 
 
 def _human_approved(args: argparse.Namespace, policy_key: str | None = None) -> bool:
-    """Human-only gates need their explicit flag, or an allowed exploratory/terminal path."""
+    """Human-only gates need their explicit flag, owner receipt, or allowed terminal path."""
     key = policy_key or args.subcommand
     if key in {"approve-research-intent", "record-conformance"} and (
             getattr(args, "preview", False)
-            or getattr(args, "owner_approval", None)
-            or getattr(args, "auto_exploratory", False)):
-        # Preview is read-only; owner_approval and auto_exploratory validate exploratory
-        # Stage 1-3 subjects without granting holdout access.
+            or getattr(args, "owner_approval", None)):
+        # Preview is read-only; owner_approval validates exact owner-approved subjects.
+        # PR-3 removes --auto-exploratory self-stamping: Stage 1 is a single accounted
+        # command (`warden screen`), while Stage 3 (`warden backtest`) requires genuine
+        # intent and independent conformance.
         return True
     if key == "close-hypothesis" and getattr(args, "auto_terminal", False):
         # Agents may close already-terminal REJECTED/EXHAUSTED hypotheses without human
@@ -1106,6 +1133,39 @@ def cmd_promote_contract(args: argparse.Namespace, runner: Any) -> int:
     return 0
 
 
+def cmd_record_tier1_sweep(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
+    """Persist an immutable Tier-1 sweep receipt JSON into ``tier1_sweeps`` under lease."""
+    if not _check_repo_worktree(runner.repo_root):
+        return 2
+    from warden.contracts import canonical_json
+
+    try:
+        doc = json.loads(Path(args.receipt_json).read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise TypeError("Tier-1 sweep receipt must be a JSON object")
+        sweep_id = runner.registry.record_tier1_sweep(
+            selection_group_id=str(doc["selection_group_id"]),
+            contract_id=str(doc["contract_id"]),
+            n_cells=int(doc["n_cells"]),
+            k_eff_tier1=float(doc["k_eff_tier1"]),
+            code_sha256=str(doc["code_sha256"]),
+            dataset_sha256=str(doc["dataset_sha256"]),
+            sweep_id=str(doc["sweep_id"]) if doc.get("sweep_id") else None,
+        )
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+    payload = {
+        "sweep_id": sweep_id,
+        "selection_group_id": str(doc["selection_group_id"]),
+        "contract_id": str(doc["contract_id"]),
+        "n_cells": int(doc["n_cells"]),
+        "k_eff_tier1": float(doc["k_eff_tier1"]),
+    }
+    print(canonical_json(payload) if args.json else f"Recorded Tier-1 sweep '{sweep_id}' (k_eff={payload['k_eff_tier1']:.3f})")
+    return 0
+
+
 def cmd_holdout_batch(args, runner) -> int:
     import yaml
 
@@ -1205,6 +1265,7 @@ def build_parser() -> argparse.ArgumentParser:
     gm.add_argument("--maintenance", action="store_true",
                     help="Refresh unsigned integrity checksums; confers no scientific approval.")
     s.add_parser("register-hypothesis").add_argument("path")
+    s.add_parser("record-tier1-sweep").add_argument("receipt_json")
     intent = s.add_parser("approve-research-intent")
     intent.add_argument("hypothesis_id")
     intent.add_argument("plan")
@@ -1212,8 +1273,6 @@ def build_parser() -> argparse.ArgumentParser:
     intent_approval = intent.add_mutually_exclusive_group(required=True)
     intent_approval.add_argument("--human-confirm")
     intent_approval.add_argument("--owner-approval", help="Exact local owner decision receipt JSON.")
-    intent_approval.add_argument("--auto-exploratory", action="store_true",
-                                 help="Autonomous exploratory Stage 1-3 intent; never authorizes holdout.")
     intent_approval.add_argument("--preview", action="store_true", help="Read-only exact approval subject.")
     review = s.add_parser("record-conformance")
     review.add_argument("spec_yaml")
@@ -1222,8 +1281,6 @@ def build_parser() -> argparse.ArgumentParser:
     review_approval = review.add_mutually_exclusive_group(required=True)
     review_approval.add_argument("--human-confirm")
     review_approval.add_argument("--owner-approval", help="Exact local owner decision receipt JSON.")
-    review_approval.add_argument("--auto-exploratory", action="store_true",
-                                 help="Autonomous exploratory Stage 1-3 conformance; never authorizes holdout.")
     review_approval.add_argument("--preview", action="store_true", help="Read-only exact approval subject.")
     s.add_parser("describe-candidate").add_argument("spec_yaml")
     close = s.add_parser("close-hypothesis")
@@ -1515,6 +1572,7 @@ def main(argv: list[str] | None = None) -> int:
                     auto_preflight=bool(getattr(args, "auto_preflight", False)),
                 )
             cmds = {"status": cmd_status, "verify": cmd_verify, "screen": cmd_screen, "backtest": cmd_backtest, "advance": cmd_advance, "audit-check": cmd_audit_check, "continue": cmd_continue, "qualify": cmd_qualify,
+                    "record-tier1-sweep": cmd_record_tier1_sweep,
                     "attempt-status": cmd_attempt_status, "reconcile-attempt": cmd_attempt_status, "verify-causality": cmd_verify_causality,
                     "reconcile-screen": cmd_reconcile_screen,
                     "spec-status": cmd_spec_status}

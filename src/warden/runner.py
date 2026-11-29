@@ -22,7 +22,10 @@ from warden.candidate_admission import freeze_candidate
 from warden.codeid import code_closure
 from warden.contract_source import load_active_contract, load_recorded_contract
 from warden.contracts import (
+    CANDIDATE_VERDICTS,
     ENGINE_SIMULATION_EPOCH,
+    GATE_VERSION_V2,
+    UNDERPOWERED_PASS,
     EvaluationContract,
     ExperimentResult,
     HypothesisSpec,
@@ -45,7 +48,6 @@ from warden.engine_sim import (
 )
 from warden.evaluation import EvaluationKernel
 from warden.gates import (
-    GATE_VERSION_V2,
     IC_T_FLOOR,
     SRD_FLOOR,
     STAGE3_MAX_PBO,
@@ -181,6 +183,17 @@ def _sanitize_json_numbers(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [_sanitize_json_numbers(v) for v in obj]
     return obj
+
+
+def _finite_float(value: Any, default: float = 0.0) -> float:
+    """Coerce a scalar to a finite Python float for strict JSON / SQLite persistence."""
+    if value is None:
+        return default
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
 
 
 def _trial_is_linear_baseline(
@@ -1028,16 +1041,7 @@ class ExperimentRunner:
         """Return ``(max_abs_corr_to_book, book_sharpe_daily)`` across promoted/candidate peers."""
         from warden_evidence.return_artifacts import ReturnArtifactError, read_return_stream
 
-        scope = self.registry.selection_scope(contract)
-        marks = ",".join("?" * len(scope.members))
-        with self.registry._connect() as conn:
-            rows = conn.execute(
-                "SELECT run_id, returns_parquet_path, returns_json FROM trials "
-                f"WHERE contract_id IN ({marks}) AND run_id != ? "
-                "AND verdict IN ('CANDIDATE_FOR_QUALIFICATION', 'PROMOTED', "
-                "'STANDALONE_CANDIDATE', 'PORTFOLIO_SLEEVE_CANDIDATE')",
-                (*scope.members, exclude_run_id),
-            ).fetchall()
+        rows = self.registry.active_book_return_streams(contract, exclude_run_id=exclude_run_id)
         if not rows or len(candidate_eval_ret) < 10:
             return 0.0, 0.0
         returns_root = self.registry.db_path.parent / "returns"
@@ -1046,7 +1050,9 @@ class ExperimentRunner:
             return 0.0, 0.0
         peer_series: list[np.ndarray] = []
         corrs: list[float] = []
-        for _rid, r_path, r_json in rows:
+        for row in rows:
+            r_path = row.get("returns_parquet_path")
+            r_json = row.get("returns_json")
             peer_vec: np.ndarray | None = None
             if r_path:
                 try:
@@ -1200,20 +1206,13 @@ class ExperimentRunner:
             else SR2_FLOOR
         )
         dsr_floor = TRACK_B_DSR_FLOOR if is_sleeve else TRACK_A_DSR_FLOOR
-        candidate_verdicts = {
-            "CANDIDATE_FOR_QUALIFICATION",
-            "STANDALONE_CANDIDATE",
-            "PORTFOLIO_SLEEVE_CANDIDATE",
-            "OVERLAY_CANDIDATE",
-        }
-
         c = {
             "1_target_rebalance_alignment": (
                 trial.get("stage_reached") in {"STAGE_2_BACKTEST", "STAGE_3_STRESS"}
                 and bool(cadence["passed"])
             ),
             "2_outlier_sensitivity": (
-                outlier_ok and (net_sr_trial > SRD_FLOOR) and (trial.get("verdict") in candidate_verdicts)
+                outlier_ok and (net_sr_trial > SRD_FLOOR) and (trial.get("verdict") in CANDIDATE_VERDICTS)
             ),
             "3_point_in_time_causality": has_causal_proof and contract.execution_delay_bars >= 1,
             "4_fold_local_fitting": bool(fold_evidence["passed"]),
@@ -1224,6 +1223,7 @@ class ExperimentRunner:
             "6_selection_bias_accounting": (
                 (trial.get("total_trials_n", 0) >= 1)
                 and (trial.get("deflated_sharpe_prob", 0.0) >= dsr_floor)
+                and not bool((diag.get("correlated_lineage") or {}).get("exceeded"))
             ),
         }
         historical_passed = all(c.values())
@@ -1241,6 +1241,10 @@ class ExperimentRunner:
         checks["4_fold_local_fitting"].update(fold_evidence)
         checks["6_selection_bias_accounting"]["dsr_floor"] = dsr_floor
         checks["6_selection_bias_accounting"]["v2_track"] = v2_track
+        checks["6_selection_bias_accounting"]["tier1_k_eff"] = float(
+            (diag.get("selection") or {}).get("tier1_k_eff") or 0.0
+        )
+        checks["6_selection_bias_accounting"]["correlated_lineage"] = diag.get("correlated_lineage")
 
         simulation_epoch = trial.get("simulation_epoch")
         portfolio_analysis = diag.get("portfolio_analysis")
@@ -1639,11 +1643,89 @@ class ExperimentRunner:
             contract, hyp, intent, trials_used, strategy, protocol, effective, params_report,
             plan, grid, benchmark, candidate, dataset, market, code_sha)
 
+    def _prepare_stage1_exploratory(self, spec) -> _PreparedExperiment:
+        """PR-3 ceremony inversion: prepare a 1-command accounted Stage 1 screen.
+
+        Enforces active contract, hypothesis, protocol, ParamsModel, linear-first, Stage 0,
+        exact duplicate prevention, and code_closure WITHOUT requiring pre-screen
+        research_intent or conformance_review. Full frozen intent + independent conformance
+        + RG-07 novelty remain strictly required at Stage 3 (``run_spec`` / ``backtest``).
+        """
+        closure = self.registry.terminal_status(spec.hypothesis_id)
+        if closure:
+            raise ValueError(f"Terminal hypothesis {closure['status']}: {closure['reason']}")
+        contract = self.resolve_active_contract(spec.contract_id)
+        hyp, trials_used, status = self.registry.execution_hypothesis(
+            spec.hypothesis_id, contract.contract_id, spec.strategy_family
+        )
+        module = normalise_module(spec.strategy_module)
+        strategy, protocol = load_and_enforce_strategy_protocol(
+            self.repo_root / module,
+            hypothesis_status=status,
+            strategy_family=spec.strategy_family,
+            allow_legacy_replay=self.allow_legacy_replay,
+        )
+        params_report = validate_strategy_params(strategy, spec.parameters)
+        self._enforce_linear_first_gate(
+            hyp_id=spec.hypothesis_id,
+            family=spec.strategy_family,
+            model_type=str(spec.model_type or ""),
+            spec_payload=spec.model_dump(),
+            strat_mod=strategy,
+            contract=contract,
+        )
+        effective = resolve_effective_params(strategy, protocol, spec.parameters)
+        plan, grid = build_robustness_plan(strategy, protocol, spec.parameters, spec.param_grid)
+        dataset, _, _, _, _, code_sha, market = self._prepare_and_check_stage0(
+            contract,
+            hyp,
+            spec.hypothesis_id,
+            spec.strategy_family,
+            module,
+            effective,
+            trials_used,
+        )
+        candidate = freeze_candidate(
+            self.repo_root,
+            spec,
+            contract,
+            dataset,
+            effective,
+            code_sha,
+            ENGINE_SIMULATION_EPOCH,
+            legacy_replay=self.allow_legacy_replay,
+        )
+        self.registry.check_exact_duplicate_candidate(candidate)
+        return _PreparedExperiment(
+            contract,
+            hyp,
+            None,
+            trials_used,
+            strategy,
+            protocol,
+            effective,
+            params_report,
+            plan,
+            grid,
+            None,
+            candidate,
+            dataset,
+            market,
+            code_sha,
+        )
+
     def run_stage1_screen(self, exp_yaml_path: Path) -> Stage1Report:
         spec = load_experiment_spec(exp_yaml_path)
         if not spec.hypothesis_id:
             raise ValueError("Experiment spec must declare hypothesis_id for screening")
-        prepared = self._prepare_experiment(spec)
+        governed_screen = bool(spec.research_intent_sha256) or (
+            self.registry.read_research_intent(spec.hypothesis_id) is not None
+        )
+        prepared = (
+            self._prepare_experiment(spec)
+            if governed_screen
+            else self._prepare_stage1_exploratory(spec)
+        )
         contract, hyp = prepared.contract, prepared.hypothesis
         dataset, market = prepared.dataset, prepared.market
         strategy, protocol = prepared.strategy, prepared.protocol
@@ -1651,8 +1733,10 @@ class ExperimentRunner:
         family, params = spec.strategy_family, spec.parameters
         panel, ts, assets, window = market.panel, list(market.ts), list(market.assets), market.eval_slice
         self._check_carry_declaration(family, strategy, module)
-        if (prepared.candidate.strategy_code_sha256 != prepared.code_sha
-                or prepared.candidate.dataset_sha256 != dataset.sha256):
+        if prepared.candidate is not None and (
+            prepared.candidate.strategy_code_sha256 != prepared.code_sha
+            or prepared.candidate.dataset_sha256 != dataset.sha256
+        ):
             raise ValueError("Reviewed candidate changed during preparation")
         # Before the one-shot slot is reserved: evidence that this module trades at all.
         if self.require_behaviour_evidence:
@@ -1693,9 +1777,19 @@ class ExperimentRunner:
             behaviour = {"status": "waived", "reason": "runner constructed without admission evidence"}
         self._last_behaviour_gate = behaviour
         screen_key = self.registry.reserve_screen(
-            spec.hypothesis_id, contract.contract_id, module, params, dataset.sha256,
-            candidate=prepared.candidate, robustness_plan=prepared.robustness_plan,
-            intent_sha=spec.research_intent_sha256, repo_root=self.repo_root)
+            spec.hypothesis_id,
+            contract.contract_id,
+            module,
+            params,
+            dataset.sha256,
+            candidate=prepared.candidate,
+            robustness_plan=prepared.robustness_plan,
+            intent_sha=spec.research_intent_sha256 if governed_screen else None,
+            repo_root=self.repo_root,
+            gate_version=GATE_VERSION_V2,
+            strategy_code_sha256=prepared.code_sha,
+            exploratory_screen=(not governed_screen),
+        )
 
         returns, timestamps = None, None
         parent = self.registry.parent_validation_stream(
@@ -1767,6 +1861,34 @@ class ExperimentRunner:
                 returns, timestamps = net, ts[window]
             else:
                 raise ValueError(f"Unsupported strategy_family '{family}' for Stage 1 screen")
+
+        corr_lineage: dict[str, Any] | None = None
+        if returns is not None and timestamps is not None:
+            corr_lineage = self.registry.detect_correlated_lineage(
+                contract,
+                spec.hypothesis_id,
+                returns,
+                timestamps_ns=utc_ns(timestamps),
+            )
+            if corr_lineage["correlated_hypotheses"]:
+                self.registry.record_correlated_lineage_links(
+                    spec.hypothesis_id,
+                    corr_lineage["correlated_hypotheses"],
+                    contract.contract_id,
+                    evidence_id=screen_key,
+                )
+            if corr_lineage["exceeded"] and report.passed:
+                report = Stage1Report(
+                    report.strategy_family,
+                    False,
+                    {**report.metrics, "correlated_lineage_exceeded": 1.0},
+                    (
+                        f"Correlated lineage budget exhausted "
+                        f"({corr_lineage['merged_lineage_used']}/{corr_lineage['lineage_cap']}): "
+                        f"{corr_lineage['correlated_hypotheses']}"
+                    ),
+                )
+
         self.registry.record_selection_attempt(
             hypothesis_id=spec.hypothesis_id, contract_id=contract.contract_id,
             kind="standalone_screen", stage="STAGE_1_SIGNAL",
@@ -1776,10 +1898,12 @@ class ExperimentRunner:
             diagnostics=_sanitize_json_numbers({
                 "gate_version": GATE_VERSION_V2,
                 **report.metrics,
+                **({"correlated_lineage": corr_lineage} if corr_lineage is not None else {}),
                 "notes": report.notes,
                 "dataset": dataset.to_dict(),
             }),
-            screen_key=screen_key, simulation_epoch=ENGINE_SIMULATION_EPOCH)
+            screen_key=screen_key, simulation_epoch=ENGINE_SIMULATION_EPOCH,
+            gate_version=GATE_VERSION_V2)
         return report
 
     def run_spec(self, exp_yaml_path: Path, override_run_id: str | None = None) -> ExperimentResult:
@@ -2094,8 +2218,10 @@ class ExperimentRunner:
                     strategy_module=strat_module_str, parameters=grid_params,
                     config_hash=hashlib.sha256(canonical_json(grid_params).encode()).hexdigest()[:12],
                     data_provenance=dataset.provenance, returns=grid_sim.net_returns,
-                    diagnostics={"net_sharpe": n_sr[-1]}, simulation_epoch=simulation_epoch,
-                    run_id=run_id, scenario_id=scenario, timestamps=ts[v_slice])
+                    diagnostics={"net_sharpe": _finite_float(n_sr[-1]), "gate_version": GATE_VERSION_V2},
+                    simulation_epoch=simulation_epoch,
+                    run_id=run_id, scenario_id=scenario, timestamps=ts[v_slice],
+                    gate_version=GATE_VERSION_V2)
             # Only *distinct, genuine, numeric* configurations are neighbor
             # evidence.  Duplicates, entries that restate the effective baseline
             # and non-numeric edits stay executed and recorded (their selection
@@ -2148,27 +2274,73 @@ class ExperimentRunner:
                 contract.contract_id, len(validation_ts), simulation_epoch=simulation_epoch,
                 timestamps=validation_ts, candidate_returns=selection_net, contract=contract,
                 exclude_candidate_id=candidate.candidate_id)
-            alignment = hist["alignment"]
+            alignment = dict(hist["alignment"])
             n_attempts = hist["raw_attempt_count"] + 1
-            # A UTC-day panel compounds the candidate onto the shared daily index, so the DSR
-            # base is the observation rate measured from that index -- never the contract's bar
-            # calendar, which would overstate the sample for a daily panel.  A series projected
-            # onto the contract grid is annualised on that grid's rate, the same basis every
-            # other attempt on this contract is scored on.
-            periods = alignment.get("periods_per_year")
-            if alignment["frequency"] == "utc_day" and periods:
-                bars_for_dsr = periods
+            tier1_k_eff = self.registry.tier1_keff_for_group(contract)
+            # PR-3: compound bar-aligned history onto UTC-daily when >= 20 UTC days exist
+            # so DSR and Lo ACF run on one invariant daily clock across all cadences, and
+            # keep alignment metadata self-consistent with bars_for_dsr.
+            candidate_returns = (hist["candidate_returns"] if hist["candidate_returns"] is not None
+                                 else net_ret)
+            dsr_streams = list(hist["streams"])
+            dsr_index_ns = hist.get("index_ns")
+            daily_ppy = 365 if contract.asset_class == "crypto_perps" else 252
+            if alignment["frequency"] == "utc_day":
+                bars_for_dsr = daily_ppy
+            elif (
+                alignment["frequency"] == "bar"
+                and dsr_index_ns is not None
+                and len(dsr_index_ns) == len(candidate_returns)
+            ):
+                from warden_evidence.selection_alignment import (
+                    AlignmentError,
+                    compound_by_utc_day,
+                    utc_days,
+                )
+
+                if len(np.unique(utc_days(dsr_index_ns))) >= 20:
+                    _, candidate_returns = compound_by_utc_day(dsr_index_ns, candidate_returns)
+                    compounded_peers: list[np.ndarray] = []
+                    for s in dsr_streams:
+                        try:
+                            compounded_peers.append(compound_by_utc_day(dsr_index_ns, s)[1])
+                        except AlignmentError:
+                            # A historical stream with -100% return stays counted via raw_attempt_count.
+                            continue
+                    dsr_streams = compounded_peers
+                    bars_for_dsr = daily_ppy
+                    alignment = {
+                        **alignment,
+                        "frequency": "utc_day",
+                        "raw_aligned_bars": int(alignment["aligned_bars"]),
+                        "aligned_bars": len(candidate_returns),
+                        "streams_aligned": len(dsr_streams),
+                        "periods_per_year": float(bars_for_dsr),
+                        "compounded_from_bar_grid": True,
+                    }
+                elif contract_clock:
+                    bars_for_dsr = int(contract.bars_per_year)
+                else:
+                    bars_for_dsr = bpy
             elif contract_clock:
                 bars_for_dsr = int(contract.bars_per_year)
             else:
                 bars_for_dsr = bpy
-            candidate_returns = (hist["candidate_returns"] if hist["candidate_returns"] is not None
-                                 else net_ret)
-            report = compute_selection_report(candidate_returns, hist["streams"], bars_for_dsr,
-                                              raw_attempt_count=n_attempts, prior_max_keff=prior_keff,
-                                              prior_max_noise=prior_noise)
-            self.registry.update_search_floor(contract.contract_id, report["k_eff_gate"],
-                                             report["expected_max_sharpe_noise"])
+            report = compute_selection_report(
+                candidate_returns,
+                dsr_streams,
+                bars_for_dsr,
+                raw_attempt_count=n_attempts,
+                prior_max_keff=prior_keff,
+                prior_max_noise=prior_noise,
+                tier1_k_eff=tier1_k_eff,
+            )
+            self.registry.update_search_floor(
+                contract.contract_id,
+                report["k_eff_gate"],
+                report["expected_max_sharpe_noise"],
+                group_key=family_key,
+            )
             dsr_p, exp_max, k_eff = report["probability"], report["expected_max_sharpe_noise"], report["k_eff_gate"]
 
             eval_net, eval_active, eval_ppy, eval_basis = resolve_evaluation_returns(
@@ -2211,6 +2383,19 @@ class ExperimentRunner:
             max_abs_corr, book_sharpe = self._active_book_daily_stats(
                 contract, eval_net, eval_basis, eval_ppy, exclude_run_id=run_id
             )
+            corr_lineage = self.registry.detect_correlated_lineage(
+                contract,
+                hyp_id,
+                net_ret,
+                timestamps_ns=panel_ts_ns,
+            )
+            if corr_lineage["correlated_hypotheses"]:
+                self.registry.record_correlated_lineage_links(
+                    hyp_id,
+                    corr_lineage["correlated_hypotheses"],
+                    contract.contract_id,
+                    evidence_id=run_id,
+                )
             pbo_diag = engine_diag.get("pbo")
             pbo_for_gate: float | None = None
             if (
@@ -2316,7 +2501,7 @@ class ExperimentRunner:
                     "funding_events": sim1.funding_events,
                     **engine_diag,
                     "selection": {**{k: report[k] for k in ("raw_attempt_count", "streams_used", "unvectorized_attempts",
-                                                            "prior_max_keff", "k_eff_dedup", "k_eff_effective",
+                                                            "prior_max_keff", "tier1_k_eff", "k_eff_dedup", "k_eff_effective",
                                                             "k_eff_gate", "noise_floor_applied", "correction_policy",
                                                             "non_promotable_reason")},
                                   "simulation_epoch": simulation_epoch,
@@ -2366,6 +2551,7 @@ class ExperimentRunner:
             diag["top5_gp_share"] = top5_gp_share
             diag["ex_best_day_net"] = ex_best_day_net
             diag["max_abs_corr_to_book"] = max_abs_corr
+            diag["correlated_lineage"] = corr_lineage
             diag["v2_stage3"] = v2_stage3
             diag["v2_verdict"] = str(v2_stage3.get("verdict") or "REVISE")
             diag["v2_track"] = v2_stage3.get("track")
@@ -2445,18 +2631,16 @@ class ExperimentRunner:
                 _add_gate("stage1_meta_overlay")
             if family == "cross_sectional_ml" and (ic_hac_t is None or not (ic_hac_t >= IC_T_FLOOR)):
                 _add_gate("ic_hac")
+            if corr_lineage["exceeded"]:
+                _add_gate("correlated_lineage_budget")
             if comparison is not None:
                 diag["incremental_comparison"] = comparison
                 if comparison["status"] != "PASS":
                     _add_gate("incremental_comparison")
             diag["failed_gates"] = failed_gates
-            v2_candidate_verdicts = {
-                "STANDALONE_CANDIDATE",
-                "PORTFOLIO_SLEEVE_CANDIDATE",
-                "OVERLAY_CANDIDATE",
-                "UNDERPOWERED_PASS",
-            }
-            statistical = (len(failed_gates) == 0) and (v2_verdict in v2_candidate_verdicts)
+            statistical = (len(failed_gates) == 0) and (
+                v2_verdict in (CANDIDATE_VERDICTS | {UNDERPOWERED_PASS})
+            )
             if retrospective:
                 verdict = "RETROSPECTIVE_REPLICATION_ONLY"
             elif not dataset.eligible_market:
@@ -2464,8 +2648,46 @@ class ExperimentRunner:
             else:
                 verdict = "CANDIDATE_FOR_QUALIFICATION" if statistical else "REVISE"
             diag = _sanitize_json_numbers(diag)
-            res = ExperimentResult(run_id, hyp_id, contract.contract_id, strat_name, family, hashlib.sha256(canonical_json(params).encode()).hexdigest()[:12], "STAGE_3_STRESS", verdict, m["gross_sharpe"], m["net_sharpe"], dsr_p, float(exp_max), report["raw_attempt_count"], k_eff, mean_ic, ic_hac_t, m["hit_rate"], m["profit_factor"], m["max_drawdown_pct"], m["annualized_turnover"], m["breakeven_cost_bps"], sr2, stability, f"Simulated on {contract.contract_id}; 2xCostSR={sr2:.2f}.", srd, m["cvar_99_pct"], int(is_synthetic), data_sha, strat_module_str, str(model_type), "")
-            res = dc_replace(res, **provenance_kw, stress_1p5_cost_sharpe=sr_1p5, diagnostics_json=canonical_json(diag))
+            res = ExperimentResult(
+                run_id,
+                hyp_id,
+                contract.contract_id,
+                strat_name,
+                family,
+                hashlib.sha256(canonical_json(params).encode()).hexdigest()[:12],
+                "STAGE_3_STRESS",
+                verdict,
+                _finite_float(m["gross_sharpe"]),
+                _finite_float(m["net_sharpe"]),
+                _finite_float(dsr_p),
+                _finite_float(exp_max),
+                int(report["raw_attempt_count"]),
+                _finite_float(k_eff, 1.0),
+                _finite_float(mean_ic) if mean_ic is not None else None,
+                _finite_float(ic_hac_t) if ic_hac_t is not None else None,
+                _finite_float(m["hit_rate"]),
+                _finite_float(m["profit_factor"]),
+                _finite_float(m["max_drawdown_pct"]),
+                _finite_float(m["annualized_turnover"]),
+                _finite_float(m["breakeven_cost_bps"]),
+                _finite_float(sr2),
+                _finite_float(stability) if stability is not None else None,
+                f"Simulated on {contract.contract_id}; 2xCostSR={sr2:.2f}.",
+                _finite_float(srd),
+                _finite_float(m["cvar_99_pct"]),
+                int(is_synthetic),
+                data_sha,
+                strat_module_str,
+                str(model_type),
+                "",
+            )
+            res = dc_replace(
+                res,
+                **provenance_kw,
+                stress_1p5_cost_sharpe=_finite_float(sr_1p5),
+                diagnostics_json=canonical_json(diag),
+                gate_version=GATE_VERSION_V2,
+            )
             # The artifact carries the same clock the trial was scored on; a legacy artifact
             # (and a failed reservation below) stays clockless rather than inventing one.
             self.registry.record_trial(res, params, selection_net, trial_number=trial_num,
@@ -2555,7 +2777,7 @@ class ExperimentRunner:
             model_type,
             "",
         )
-        res = dc_replace(res, **provenance_kw, diagnostics_json=canonical_json(diag))
+        res = dc_replace(res, **provenance_kw, diagnostics_json=canonical_json(diag), gate_version=GATE_VERSION_V2)
         self.registry.record_trial(
             res,
             params,
@@ -2575,4 +2797,4 @@ class ExperimentRunner:
             hypothesis_id=hyp_id, contract_id=contract.contract_id, kind="technical_preflight", stage=stage,
             outcome="ERROR", strategy_family=family, strategy_module=strat_module, parameters=params,
             data_provenance=(dataset or {}).get("provenance", "unknown"), diagnostics={"error": str(exc)},
-            simulation_epoch=simulation_epoch)
+            simulation_epoch=simulation_epoch, gate_version=GATE_VERSION_V2)

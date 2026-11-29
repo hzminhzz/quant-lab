@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 ALLOWED = frozenset({
     "control", "appliance", "status", "check-worktree", "generate-manifest maintenance", "verify", "screen", "backtest",
-    "audit-check", "handoff", "continue", "register-hypothesis",
+    "audit-check", "handoff", "continue", "register-hypothesis", "record-tier1-sweep",
     "attempt-status", "reconcile-attempt", "reconcile-screen", "verify-causality",
     "spec-status", "advance",
     # ``data build`` publishes a new dataset + provenance manifest under the protected

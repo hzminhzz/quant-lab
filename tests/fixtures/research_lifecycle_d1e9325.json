@@ -86,7 +86,9 @@
           "parameters_json": {},
           "state": "FINALIZED",
           "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
-          "data_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6"
+          "data_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
+          "gate_version": "gates_v2",
+          "strategy_code_sha256": "6ac2bd0583552e0ba625c60548d4d9078517552399d69b299a9245e981e41021"
         }
       ],
       "selection": [
@@ -128,6 +130,16 @@
             "avg_holding_bars": 1.0,
             "bar_profit_factor": 0.0,
             "conditional_edge": -0.00014814319822093106,
+            "correlated_lineage": {
+              "correlated_hypotheses": {},
+              "exceeded": false,
+              "lineage_cap": 6,
+              "merged_lineage_members": [
+                "HYP-TINY"
+              ],
+              "merged_lineage_used": 1,
+              "threshold": 0.85
+            },
             "cost_coverage_ratio": -1.8523018958416346,
             "dataset": {
               "admission_reason": "v1 contract: provenance evidence inherited, not re-adjudicated by #106",
@@ -179,7 +191,8 @@
             "window_underpowered": 1.0,
             "winsor_sharpe_2p5": -44.11797234014824
           },
-          "simulation_epoch": "ml4t_backtest_engine_v1"
+          "simulation_epoch": "ml4t_backtest_engine_v1",
+          "gate_version": "gates_v2"
         }
       ],
       "trials": [],
@@ -196,7 +209,7 @@
         "cvar_99_pct": 0.0003603507144578033,
         "data_provenance": "verified_market",
         "data_snapshot_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
-        "deflated_sharpe_prob": 2.7819484463765446e-05,
+        "deflated_sharpe_prob": 0.00015757312168241958,
         "delay_plus1_sharpe": -28.278654417359213,
         "diagnostics_json": {
           "cadence_evidence": {
@@ -213,6 +226,16 @@
             "n_bars": 14.0,
             "rebalance_cadence_bars": 2.3333333333333335,
             "rebalance_events": 6.0
+          },
+          "correlated_lineage": {
+            "correlated_hypotheses": {},
+            "exceeded": false,
+            "lineage_cap": 6,
+            "merged_lineage_members": [
+              "HYP-TINY"
+            ],
+            "merged_lineage_used": 1,
+            "threshold": 0.85
           },
           "cost_coverage_ratio": -1.8523018958416346,
           "dataset": "DatasetResolution(contract_id='TINY_V1', role='exploratory', path='data/exploratory/tiny.parquet', sha256='949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6', provenance='verified_market', source='fixture', eligible_market=True, reason='verified market data', admission_state='legacy_grandfathered', admission_reason='v1 contract: provenance evidence inherited, not re-adjudicated by #106')",
@@ -399,7 +422,7 @@
               "streams_aligned": 0
             },
             "bars_per_year_used": 8760.0,
-            "correction_policy": "max(dedup@0.9995 + 0.50/unvectorized, prior_floor)",
+            "correction_policy": "v2:max(dedup@0.9995 + 0.50/unvectorized + tier1_keff, prior_keff_floor);mad_clipped_sr_std;lo_acf;no_noise_ratchet",
             "k_eff_dedup": 1.0,
             "k_eff_effective": 1.0,
             "k_eff_gate": 1.0,
@@ -425,6 +448,7 @@
             },
             "simulation_epoch": "ml4t_backtest_engine_v1",
             "streams_used": 1,
+            "tier1_k_eff": 0.0,
             "unvectorized_attempts": 0
           },
           "session_col_used": null,
@@ -517,7 +541,7 @@
             "gate_version": "gates_v2",
             "metrics": {
               "cost_coverage_ratio": -1.8523018958416346,
-              "dsr": 2.7819484463765446e-05,
+              "dsr": 0.00015757312168241958,
               "ex_best_day_net": -0.0006843632661990284,
               "net_sharpe_daily": -43.31490204745091,
               "sr_2x_daily": -52.25121135699783,
@@ -537,6 +561,7 @@
         },
         "effective_trials_keff": 1.0,
         "expected_max_sharpe_noise": 0.0,
+        "gate_version": "gates_v2",
         "gross_sharpe": -31.02388742624128,
         "hit_rate": 0.0,
         "hypothesis_id": "HYP-TINY",
@@ -650,7 +675,18 @@
             "6_selection_bias_accounting": {
               "passed": false,
               "dsr_floor": 0.8,
-              "v2_track": null
+              "v2_track": null,
+              "tier1_k_eff": 0.0,
+              "correlated_lineage": {
+                "correlated_hypotheses": {},
+                "exceeded": false,
+                "lineage_cap": 6,
+                "merged_lineage_members": [
+                  "HYP-TINY"
+                ],
+                "merged_lineage_used": 1,
+                "threshold": 0.85
+              }
             }
           },
           "audit_passed": false,

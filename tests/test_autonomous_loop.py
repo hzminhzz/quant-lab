@@ -10,7 +10,6 @@ import pytest
 import yaml
 
 from tests.conftest import (
-    novelty_fixture_review,
     write_behaviour_receipt,
     write_fixture_checksums,
     write_novelty_fixture,
@@ -148,7 +147,9 @@ def test_exploratory_intent_and_conformance_auto_exploratory_under_non_interacti
     plan_path = repo / "intent.yaml"
     plan_path.write_text(yaml.safe_dump(plan), encoding="utf-8")
 
-    assert (
+    # PR-3 ceremony inversion: --auto-exploratory self-stamping is removed;
+    # exploratory warden screen runs as a single accounted command without pre-screen intent.
+    with pytest.raises(SystemExit) as exc1:
         main(
             [
                 "approve-research-intent",
@@ -160,46 +161,34 @@ def test_exploratory_intent_and_conformance_auto_exploratory_under_non_interacti
                 "--json",
             ]
         )
-        == 0
-    )
-    sha = json.loads(capsys.readouterr().out)["research_intent_sha256"]
-    doc = yaml.safe_load(fx.spec.read_text())
-    doc["research_intent_sha256"] = sha
-    fx.spec.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert exc1.value.code == 2
+    capsys.readouterr()
 
-    assert main(["describe-candidate", str(fx.spec), "--json"]) == 0
-    binding = json.loads(capsys.readouterr().out)
+    assert main(["screen", str(fx.spec), "--json"]) in {0, 1}
+    screen_out = json.loads(capsys.readouterr().out)
+    assert screen_out["strategy_family"] == "rules_ts"
 
-    review_path = repo / "review.yaml"
-    review_path.write_text(
-        yaml.safe_dump(
-            {
-                "binding_sha256": binding["binding_sha256"],
-                "verdict": "PASS",
-                "reviewer": "independent",
-                "evidence": "Autonomous exploratory conformance review",
-                "novelty": novelty_fixture_review(binding),
-            }
-        ),
-        encoding="utf-8",
-    )
-    assert (
+    # Stage 3 backtest still refuses without genuine approved intent.
+    assert main(["backtest", str(fx.spec), "--json"]) == 1
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as exc2:
         main(
             [
                 "record-conformance",
                 str(fx.spec),
-                str(review_path),
+                str(plan_path),
                 "--principal",
                 "agent-hermes",
                 "--auto-exploratory",
                 "--json",
             ]
         )
-        == 0
-    )
-    assert "review_id" in json.loads(capsys.readouterr().out)
+    assert exc2.value.code == 2
 
     # Holdout batch authorization remains strictly human-only.
+    review_path = repo / "review.yaml"
+    review_path.write_text("{}", encoding="utf-8")
     assert (
         main(
             [

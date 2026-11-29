@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import math
 import os
 import sqlite3
 import tempfile
@@ -22,13 +21,16 @@ from warden import (
     novelty,
     research_intent,
     robustness,
+    search_debt,
     terminal,
 )
 from warden.candidate_admission import CandidateIdentity
 from warden.codeid import code_closure
 from warden.contracts import (
+    CANDIDATE_VERDICTS,
     CURRENT_SPEC_VERSION,
     DEFAULT_SIMULATION_EPOCH,
+    GATE_VERSION_V1,
     EvaluationContract,
     ExperimentResult,
     HypothesisSpec,
@@ -55,6 +57,7 @@ LEGACY_REASON = "Synthetic benchmark evidence; not evaluated on verified explora
 PER_HYPOTHESIS_CAP = 3
 LINEAGE_CAP = 6            # principal-authorised hard cap: root + descendants + module aliases
 CORR_DUPLICATE = 0.9995    # |corr| at or above this is the same trial, not a new one
+CORR_LINEAGE_THRESHOLD = search_debt.CORR_LINEAGE_THRESHOLD
 UNVECTORIZED_PENALTY = 0.50
 
 
@@ -104,65 +107,109 @@ def distinct_stream_indices(matrix: np.ndarray, tol: float = CORR_DUPLICATE) -> 
     return keep
 
 
-def compute_selection_report(candidate_returns, historical_return_streams, bars_per_year: int,
-                            raw_attempt_count: int | None = None, prior_max_keff: float = 1.0,
-                            prior_max_noise: float = 0.0) -> dict:
-    """Auditable selection hurdle: raw N, dedup effective rank, and the applied gate penalty."""
-    from ml4t.diagnostic.evaluation.stats import deflated_sharpe_ratio
-    from scipy import stats
+def compute_selection_report(
+    candidate_returns,
+    historical_return_streams,
+    bars_per_year: int,
+    raw_attempt_count: int | None = None,
+    prior_max_keff: float = 1.0,
+    prior_max_noise: float = 0.0,
+    *,
+    tier1_k_eff: float = 0.0,
+    max_acf_lags: int = 5,
+) -> dict:
+    """Auditable v2 DSR selection hurdle delegating to ``warden.gates_v2.compute_v2_dsr``.
 
-    streams = [np.asarray(v, dtype=float) for v in [*historical_return_streams, candidate_returns]]
-    n = len(streams[-1])
+    Ratchets ONLY ``prior_max_keff`` (never ``prior_max_noise``), uses clipped ``[-3, +4]``
+    MAD ``sr_std`` floored at ``1/sqrt(n_eff)``, applies Lo (2002) Bartlett autocorrelation
+    scaling, and incorporates ``tier1_k_eff`` sweep debt.
+    """
+    from warden.gates_v2 import compute_v2_dsr
+
+    hist_streams = [np.asarray(v, dtype=float) for v in historical_return_streams]
+    candidate = np.asarray(candidate_returns, dtype=float)
+    streams = [*hist_streams, candidate]
+    n = len(candidate)
     if any(v.ndim != 1 or len(v) != n or not np.isfinite(v).all() for v in streams):
         raise ValueError("Trial returns must be finite and temporally aligned")
-    candidate = streams[-1]
+
     raw = int(raw_attempt_count if raw_attempt_count is not None else len(streams))
     unvectorized = max(0, raw - len(streams))
+    t1_keff = max(0.0, float(tier1_k_eff))
     floor = max(1.0, float(prior_max_keff))
-    report = {"raw_attempt_count": raw, "streams_used": len(streams), "unvectorized_attempts": unvectorized,
-              "prior_max_keff": float(prior_max_keff), "prior_max_noise": float(prior_max_noise),
-              "k_eff_dedup": 1.0, "k_eff_effective": 1.0 + UNVECTORIZED_PENALTY * unvectorized,
-              "k_eff_gate": max(1.0 + UNVECTORIZED_PENALTY * unvectorized, floor),
-              "probability": 0.0, "expected_max_sharpe_noise": 0.0, "noise_floor_applied": False,
-              "correction_policy": "max(dedup@0.9995 + 0.50/unvectorized, prior_floor)",
-              "non_promotable_reason": ""}
-    if n < 10 or float(np.std(candidate)) < 1e-12:
+    ppy = max(1, round(float(bars_per_year)))
+    base_eff = 1.0 + UNVECTORIZED_PENALTY * unvectorized + t1_keff
+    report = {
+        "raw_attempt_count": raw,
+        "streams_used": len(streams),
+        "unvectorized_attempts": unvectorized,
+        "prior_max_keff": float(prior_max_keff),
+        "prior_max_noise": float(prior_max_noise),
+        "tier1_k_eff": t1_keff,
+        "k_eff_dedup": 1.0,
+        "k_eff_effective": base_eff,
+        "k_eff_gate": max(base_eff, floor),
+        "probability": 0.0,
+        "expected_max_sharpe_noise": 0.0,
+        "noise_floor_applied": False,
+        "sr_std": 0.0,
+        "acf_mult": 1.0,
+        "correction_policy": (
+            "v2:max(dedup@0.9995 + 0.50/unvectorized + tier1_keff, prior_keff_floor)"
+            ";mad_clipped_sr_std;lo_acf;no_noise_ratchet"
+        ),
+        "non_promotable_reason": "",
+    }
+    if n < 10 or float(np.std(candidate, ddof=1)) < 1e-12:
         report["non_promotable_reason"] = "candidate return stream is empty or degenerate"
         return report
-    matrix = np.column_stack(streams)
-    k_dedup = _eigen_rank(matrix[:, distinct_stream_indices(matrix)])
-    k_effective = k_dedup + UNVECTORIZED_PENALTY * unvectorized
-    k_gate = max(k_effective, floor)
-    sharpes = [float(np.mean(v) / (np.std(v, ddof=1) + 1e-12)) for v in streams]
-    sr_std = max(float(np.std(sharpes, ddof=1)) if len(sharpes) > 1 else 0.0, 1.0 / math.sqrt(n))
-    if matrix.shape[1] > 1:
-        upstream = deflated_sharpe_ratio(matrix, periods_per_year=bars_per_year,
-                                         correlation_method="effective_rank")
-        if not np.isclose(upstream.n_trials_effective, _eigen_rank(matrix), rtol=1e-6):
-            raise ValueError("ML4T/reference effective-rank disagreement")
-    sr = float(np.mean(candidate) / (np.std(candidate, ddof=1) + 1e-12))
-    noise = 0.0
-    if k_gate > 1.001:
-        gamma, kk = 0.5772156649, max(k_gate, 1.05)
-        noise = sr_std * ((1 - gamma) * stats.norm.ppf(1 - 1 / kk)
-                          + gamma * stats.norm.ppf(1 - 1 / (kk * math.e)))
-    # The stored floor is annualised, so compare and re-apply it in annualised units.
-    noise_ann = noise * math.sqrt(bars_per_year)
-    if prior_max_noise > noise_ann:
-        noise_ann, report["noise_floor_applied"] = float(prior_max_noise), True
-    noise = noise_ann / math.sqrt(bars_per_year)
-    variance = 1 - stats.skew(candidate) * sr + (stats.kurtosis(candidate, fisher=False) - 1) / 4 * sr ** 2
-    probability = float(stats.norm.cdf((sr - noise) / math.sqrt(max(variance, 1e-8) / (n - 1))))
-    report.update(probability=probability, expected_max_sharpe_noise=noise_ann,
-                  k_eff_dedup=k_dedup, k_eff_effective=k_effective, k_eff_gate=k_gate, sr_std=sr_std)
+
+    v2 = compute_v2_dsr(
+        candidate,
+        hist_streams,
+        periods_per_year=ppy,
+        prior_max_keff=floor,
+        unvectorized_attempts=unvectorized,
+        tier1_k_eff=t1_keff,
+        max_acf_lags=int(max_acf_lags),
+        unvectorized_penalty=UNVECTORIZED_PENALTY,
+        corr_duplicate=CORR_DUPLICATE,
+    )
+    k_dedup = float(v2["k_eff_dedup"])
+    k_effective = k_dedup + UNVECTORIZED_PENALTY * unvectorized + t1_keff
+    report.update(
+        probability=float(v2["dsr"]),
+        expected_max_sharpe_noise=float(v2["expected_max_sr_ann"]),
+        noise_floor_applied=False,
+        k_eff_dedup=k_dedup,
+        k_eff_effective=k_effective,
+        k_eff_gate=float(v2["k_eff_gate"]),
+        sr_std=float(v2["sr_std_daily"]),
+        acf_mult=float(v2["acf_mult"]),
+    )
     return report
 
 
-def compute_effective_trials_and_dsr(candidate_returns, historical_return_streams, bars_per_year,
-                                     total_trials_n=None, prior_max_keff=1.0, prior_max_noise=0.0):
+def compute_effective_trials_and_dsr(
+    candidate_returns,
+    historical_return_streams,
+    bars_per_year,
+    total_trials_n=None,
+    prior_max_keff=1.0,
+    prior_max_noise=0.0,
+    *,
+    tier1_k_eff: float = 0.0,
+):
     """Backward-compatible 4-tuple: (probability, annualised noise SR, raw N, applied k_eff gate)."""
-    r = compute_selection_report(candidate_returns, historical_return_streams, bars_per_year,
-                                 total_trials_n, prior_max_keff, prior_max_noise)
+    r = compute_selection_report(
+        candidate_returns,
+        historical_return_streams,
+        bars_per_year,
+        total_trials_n,
+        prior_max_keff,
+        prior_max_noise,
+        tier1_k_eff=tier1_k_eff,
+    )
     return r["probability"], r["expected_max_sharpe_noise"], r["raw_attempt_count"], r["k_eff_gate"]
 
 
@@ -198,7 +245,7 @@ def _insert(conn, table, values):
                  tuple(values.values()))
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 """Current ``PRAGMA user_version`` of the registry schema.
 
 ``0`` means "unversioned legacy": the 15 tables and 14 triggers already existed before
@@ -223,6 +270,10 @@ outcomes; historical trial/selection rows remain unchanged.
 ``8`` (#127) adds frozen holdout batches, exposure history, and one-shot read/results.
 ``9`` (AC-03) adds immutable request-to-domain receipt mappings; no historical rewrite.
 ``10`` (AC-07) adds immutable operational job/resource events; no scientific state copy.
+``11`` (gates-v2 PR-3) adds ``gate_version`` columns on ``trials``, ``selection_attempts``,
+and ``screen_receipts`` (plus ``strategy_code_sha256`` on ``screen_receipts``), plus
+``selection_group_keff``, ``tier1_sweeps``, and ``correlated_lineage_links`` via
+``warden.search_debt`` while preserving all legacy tables, rows, and triggers untouched.
 A newer schema is
 refused instead of guessed at.
 
@@ -262,12 +313,12 @@ _DDL_SCRIPT = f"""
                 CREATE TABLE IF NOT EXISTS qualifications (qual_id TEXT PRIMARY KEY,run_id TEXT,contract_id TEXT,hypothesis_id TEXT,lineage_id TEXT UNIQUE,holdout_gross_sharpe REAL,holdout_net_sharpe REAL,holdout_max_dd_pct REAL,val_to_holdout_sharpe_ratio REAL,approved_by_human TEXT,qualified_at REAL);
                 CREATE TABLE IF NOT EXISTS holdout_claims (lineage_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,state TEXT NOT NULL,claimed_at REAL NOT NULL,read_started_at REAL,finalized_at REAL);
                 CREATE TABLE IF NOT EXISTS attempt_receipts (run_id TEXT PRIMARY KEY,hypothesis_id TEXT NOT NULL,contract_id TEXT NOT NULL,trial_number INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('RESERVED','FINALIZED','INTERRUPTED_REVIEW')),artifact_path TEXT DEFAULT '',artifact_sha256 TEXT DEFAULT '',reason TEXT DEFAULT '',reserved_at REAL NOT NULL,finalized_at REAL);
-                CREATE TABLE IF NOT EXISTS screen_receipts (screen_key TEXT PRIMARY KEY,hypothesis_id TEXT NOT NULL,contract_id TEXT NOT NULL,strategy_module TEXT NOT NULL,parameters_json TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('RESERVED','FINALIZED','INTERRUPTED_REVIEW')),attempt_id TEXT DEFAULT '',data_sha256 TEXT DEFAULT '',reserved_at REAL NOT NULL,finalized_at REAL);
+                CREATE TABLE IF NOT EXISTS screen_receipts (screen_key TEXT PRIMARY KEY,hypothesis_id TEXT NOT NULL,contract_id TEXT NOT NULL,strategy_module TEXT NOT NULL,parameters_json TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('RESERVED','FINALIZED','INTERRUPTED_REVIEW')),attempt_id TEXT DEFAULT '',data_sha256 TEXT DEFAULT '',reserved_at REAL NOT NULL,finalized_at REAL,gate_version TEXT NOT NULL DEFAULT '{GATE_VERSION_V1}',strategy_code_sha256 TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS trial_quarantine (run_id TEXT PRIMARY KEY,reason TEXT,quarantined_at REAL);
                 CREATE TABLE IF NOT EXISTS audit_reports (run_id TEXT PRIMARY KEY,contract_id TEXT,verdict TEXT,checks_json TEXT,created_at REAL);
                 CREATE TABLE IF NOT EXISTS trial_dispositions (disposition_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,disposition TEXT NOT NULL,reason TEXT NOT NULL,attributed_to TEXT NOT NULL,created_at REAL NOT NULL,contract_id TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS audit_evidence (audit_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,contract_id TEXT DEFAULT '',verdict TEXT NOT NULL,checks_json TEXT NOT NULL DEFAULT '{{}}',reason TEXT NOT NULL DEFAULT '',created_at REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS selection_attempts (attempt_id TEXT PRIMARY KEY,attempt_base TEXT NOT NULL,run_id TEXT DEFAULT '',hypothesis_id TEXT NOT NULL,contract_id TEXT NOT NULL,strategy_family TEXT DEFAULT '',strategy_module TEXT DEFAULT '',kind TEXT NOT NULL,stage TEXT NOT NULL,outcome TEXT NOT NULL,config_hash TEXT DEFAULT '',parameters_json TEXT DEFAULT '{{}}',data_provenance TEXT DEFAULT 'unknown',returns_observed INTEGER NOT NULL DEFAULT 0,returns_json TEXT DEFAULT '',returns_sha256 TEXT DEFAULT '',diagnostics_json TEXT DEFAULT '{{}}',simulation_epoch TEXT DEFAULT '{DEFAULT_SIMULATION_EPOCH}',created_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS selection_attempts (attempt_id TEXT PRIMARY KEY,attempt_base TEXT NOT NULL,run_id TEXT DEFAULT '',hypothesis_id TEXT NOT NULL,contract_id TEXT NOT NULL,strategy_family TEXT DEFAULT '',strategy_module TEXT DEFAULT '',kind TEXT NOT NULL,stage TEXT NOT NULL,outcome TEXT NOT NULL,config_hash TEXT DEFAULT '',parameters_json TEXT DEFAULT '{{}}',data_provenance TEXT DEFAULT 'unknown',returns_observed INTEGER NOT NULL DEFAULT 0,returns_json TEXT DEFAULT '',returns_sha256 TEXT DEFAULT '',diagnostics_json TEXT DEFAULT '{{}}',simulation_epoch TEXT DEFAULT '{DEFAULT_SIMULATION_EPOCH}',created_at REAL NOT NULL,gate_version TEXT NOT NULL DEFAULT '{GATE_VERSION_V1}');
                 CREATE TABLE IF NOT EXISTS contract_search_state (contract_id TEXT PRIMARY KEY,max_keff_gate REAL NOT NULL,max_noise REAL NOT NULL,updated_at REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS contract_governance (contract_id TEXT PRIMARY KEY,selection_group_id TEXT NOT NULL DEFAULT '',inherits_selection_from TEXT NOT NULL DEFAULT '',spec_version INTEGER NOT NULL DEFAULT 1,group_source TEXT NOT NULL DEFAULT 'declared',recorded_at REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS candidate_admissions (candidate_id TEXT PRIMARY KEY,hypothesis_id TEXT NOT NULL,contract_id TEXT NOT NULL,strategy_module TEXT NOT NULL,code_content_sha256 TEXT NOT NULL,identity_json TEXT NOT NULL,created_at REAL NOT NULL);
@@ -300,7 +351,7 @@ _DDL_SCRIPT = f"""
                     SELECT RAISE(ABORT, 'Governance violation: rejected hypothesis cannot be reactivated')
                     WHERE OLD.status = 'REJECTED' AND NEW.status != 'REJECTED';
                 END;
-""" + robustness.ROBUSTNESS_DDL + research_intent.INTENT_DDL + terminal.TERMINAL_DDL + exposure.EXPOSURE_DDL + control_requests.CONTROL_DDL + job_state.JOB_DDL
+""" + robustness.ROBUSTNESS_DDL + research_intent.INTENT_DDL + terminal.TERMINAL_DDL + exposure.EXPOSURE_DDL + control_requests.CONTROL_DDL + job_state.JOB_DDL + search_debt.SEARCH_DEBT_DDL
 
 
 class ScreenStatusView(TypedDict):
@@ -422,6 +473,21 @@ class ResearchRegistry:
         values["expected_holding_bars"] = int(values["expected_holding_bars"])
         return HypothesisSpec(**values), int(row["trials_used"]), str(row["status"])
 
+    def hypothesis_exists(self, hypothesis_id: str) -> bool:
+        """True when ``hypothesis_id`` is registered in the ledger."""
+        with self._connect() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM hypotheses WHERE hypothesis_id=?", (str(hypothesis_id),)
+                ).fetchone()
+                is not None
+            )
+
+    def check_exact_duplicate_candidate(self, candidate: CandidateIdentity) -> None:
+        """Refuse an exact executable/config/dataset duplicate before admitting a screen."""
+        with self._connect() as conn:
+            novelty.exact_duplicates(conn, candidate)
+
     def read_research_intent(self, hypothesis_id):
         """Read the original frozen document without resolving or approving it again."""
         with self._connect() as conn:
@@ -496,10 +562,23 @@ class ResearchRegistry:
                 _ensure_columns(conn, table, cls)
             if not _has_column(conn, "selection_attempts", "simulation_epoch"):
                 conn.execute("ALTER TABLE selection_attempts ADD COLUMN simulation_epoch TEXT")
+            if not _has_column(conn, "selection_attempts", "gate_version"):
+                conn.execute(
+                    f"ALTER TABLE selection_attempts ADD COLUMN gate_version TEXT NOT NULL DEFAULT '{GATE_VERSION_V1}'"
+                )
+            if not _has_column(conn, "screen_receipts", "gate_version"):
+                conn.execute(
+                    f"ALTER TABLE screen_receipts ADD COLUMN gate_version TEXT NOT NULL DEFAULT '{GATE_VERSION_V1}'"
+                )
+            if not _has_column(conn, "screen_receipts", "strategy_code_sha256"):
+                conn.execute(
+                    "ALTER TABLE screen_receipts ADD COLUMN strategy_code_sha256 TEXT NOT NULL DEFAULT ''"
+                )
             if not _has_column(conn, "contract_governance", "group_source"):
                 # #113: distinguish a contract's own declaration from a policy-derived
                 # mapping of legacy debt.  Additive, non-null with a default, no row rewrite.
                 conn.execute("ALTER TABLE contract_governance ADD COLUMN group_source TEXT NOT NULL DEFAULT 'declared'")
+            search_debt.seed_selection_group_keff(conn)
             exposure.capture_legacy(conn)
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
@@ -710,7 +789,7 @@ class ResearchRegistry:
             (not blocking, f"blocking disposition(s): {', '.join(sorted(set(blocking)))}" if blocking else ""),
             (provenance == MARKET, f"provenance '{provenance}' is not verified market data"),
             (bool(trial.get("data_snapshot_sha256")), "trial has no pinned dataset digest"),
-            (trial.get("verdict") == "CANDIDATE_FOR_QUALIFICATION",
+            (trial.get("verdict") in CANDIDATE_VERDICTS,
              f"historical verdict {trial.get('verdict')} is not candidate-for-qualification"),
             (receipt["state"] == "FINALIZED", f"attempt receipt {receipt['state']}: {receipt['reason']}"),
         ]
@@ -1061,6 +1140,15 @@ class ResearchRegistry:
         ):
             modules.setdefault(normalise_module(path), set()).add(hyp)
             codes.setdefault(digest, set()).add(hyp)
+        corr_edges: list[tuple[str, str]] = []
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='correlated_lineage_links'"
+        ).fetchone():
+            corr_edges = [
+                (str(r[0]), str(r[1]))
+                for r in conn.execute("SELECT hypothesis_a,hypothesis_b FROM correlated_lineage_links")
+                if str(r[0]) in rows and str(r[1]) in rows
+            ]
         if module:
             modules.setdefault(normalise_module(module), set()).add(hypothesis_id)
         if code_content_sha256:
@@ -1071,6 +1159,9 @@ class ResearchRegistry:
             for hyp, (parent, _) in rows.items():
                 if parent and (hyp in members or parent in members):
                     expanded.update((hyp, parent))
+            for a, b in corr_edges:
+                if a in members or b in members:
+                    expanded.update((a, b))
             for group in (*modules.values(), *codes.values()):
                 if group & members:
                     expanded.update(group)
@@ -1209,7 +1300,18 @@ class ResearchRegistry:
         with self._connect() as conn:
             self._require_candidate_budget(conn, hypothesis_id)
 
-    def _link_candidate(self, conn, candidate, kind, operation_id, robustness_plan=None, intent_sha=None, repo_root=Path(".")):
+    def _link_candidate(
+        self,
+        conn,
+        candidate,
+        kind,
+        operation_id,
+        robustness_plan=None,
+        intent_sha=None,
+        repo_root=Path("."),
+        *,
+        exploratory_screen: bool = False,
+    ):
         """Reserve one frozen candidate and an exclusive operation in the caller's transaction."""
         if not isinstance(candidate, CandidateIdentity):
             raise TypeError("Missing frozen candidate identity")
@@ -1228,26 +1330,66 @@ class ResearchRegistry:
             raise ValueError("Candidate differs from registered hypothesis/contract/dataset")
         if hyp[1] and normalise_module(hyp[1]) != candidate.strategy_module:
             raise ValueError(f"Strategy module drift for '{hyp_id}'")
-        intent_link = research_intent.require_review(conn, candidate, robustness_plan, intent_sha)
+        if exploratory_screen and kind == "screen":
+            if conn.execute(
+                "SELECT 1 FROM research_intents WHERE hypothesis_id=?", (hyp_id,)
+            ).fetchone():
+                raise ValueError("Approved research intent requires a frozen reviewed candidate")
+            intent_link = None
+        else:
+            intent_link = research_intent.require_review(conn, candidate, robustness_plan, intent_sha)
         existing = conn.execute(
             "SELECT identity_json FROM candidate_admissions WHERE candidate_id=?",
             (candidate.candidate_id,),
         ).fetchone()
         if existing and existing[0] != candidate.payload:
             raise ValueError("Candidate identity collision")
+        has_intent_binding = (
+            conn.execute(
+                "SELECT 1 FROM candidate_intent_bindings WHERE candidate_id=?",
+                (candidate.candidate_id,),
+            ).fetchone()
+            is not None
+        )
         if intent_link is not None:
-            novelty.require_admission(conn, candidate, self._novelty_members(conn, candidate),
-                                      repo_root, intent_link[1], existing=bool(existing))
+            novelty.require_admission(
+                conn,
+                candidate,
+                self._novelty_members(conn, candidate),
+                repo_root,
+                intent_link[1],
+                existing=has_intent_binding,
+            )
         # Old screen/trial rows lacking a bound candidate cannot be joined to a
-        # current executable. Identical legacy spec keys require explicit review.
+        # current executable. Exception (PR-3 ceremony inversion): an exact finalized
+        # gates_v2 Stage 1 PASS screen whose code closure and dataset SHA match the
+        # candidate advancing to Stage 3 is atomically absorbed into the same candidate
+        # slot so screen + backtest never double-charge budget.
+        absorbed_screen_key: str | None = None
         if existing is None:
-            legacy_screen = conn.execute(
-                "SELECT 1 FROM screen_receipts r WHERE r.hypothesis_id=? "
-                "AND r.contract_id=? AND r.strategy_module=? AND r.parameters_json=? "
-                "AND NOT EXISTS (SELECT 1 FROM candidate_operations o "
+            unbound_screens = conn.execute(
+                "SELECT r.screen_key,r.state,r.attempt_id,r.data_sha256,r.gate_version,"
+                "r.strategy_code_sha256,a.outcome FROM screen_receipts r "
+                "LEFT JOIN selection_attempts a ON a.attempt_id=r.attempt_id "
+                "WHERE r.hypothesis_id=? AND r.contract_id=? AND r.strategy_module=? "
+                "AND r.parameters_json=? AND NOT EXISTS (SELECT 1 FROM candidate_operations o "
                 "WHERE o.kind='screen' AND o.operation_id=r.screen_key)",
                 (hyp_id, candidate.contract_id, candidate.strategy_module, candidate.parameters_json),
-            ).fetchone()
+            ).fetchall()
+            if unbound_screens:
+                if (
+                    kind == "trial"
+                    and len(unbound_screens) == 1
+                    and unbound_screens[0][1] == "FINALIZED"
+                    and unbound_screens[0][2]
+                    and unbound_screens[0][3] == candidate.dataset_sha256
+                    and unbound_screens[0][4] == "gates_v2"
+                    and unbound_screens[0][5] == candidate.strategy_code_sha256
+                    and unbound_screens[0][6] == "PASS"
+                ):
+                    absorbed_screen_key = str(unbound_screens[0][0])
+                else:
+                    raise ScreenAlreadyAttemptedError("Legacy candidate identity unresolved; review, never replay")
             legacy_trial = conn.execute(
                 "SELECT 1 FROM trials t WHERE t.hypothesis_id=? AND t.contract_id=? "
                 "AND t.strategy_module=? AND (t.config_hash=? OR t.config_json=?) "
@@ -1257,7 +1399,7 @@ class ResearchRegistry:
                  hashlib.sha256(candidate.parameters_json.encode()).hexdigest()[:12],
                  candidate.parameters_json),
             ).fetchone()
-            if legacy_screen or legacy_trial:
+            if legacy_trial:
                 raise ScreenAlreadyAttemptedError("Legacy candidate identity unresolved; review, never replay")
         operations = dict(conn.execute(
             "SELECT kind,operation_id FROM candidate_operations WHERE candidate_id=?",
@@ -1276,16 +1418,23 @@ class ResearchRegistry:
                 raise ValueError("Candidate screen is unresolved; review, never replay")
             if screen[2] != "PASS":
                 raise ValueError(f"Candidate screen outcome {screen[2]} cannot advance; review, never replay")
-        self._require_candidate_budget(conn, hyp_id, candidate=candidate, new=existing is None)
+        self._require_candidate_budget(
+            conn, hyp_id, candidate=candidate, new=(existing is None and absorbed_screen_key is None)
+        )
         if not existing:
             conn.execute(
                 "INSERT INTO candidate_admissions VALUES (?,?,?,?,?,?,?)",
                 (candidate.candidate_id, hyp_id, candidate.contract_id, candidate.strategy_module,
                  candidate.code_content_sha256, candidate.payload, time.time()),
             )
-        if not existing:
+        if intent_link is not None and not has_intent_binding:
             research_intent.bind_review(conn, candidate.candidate_id, intent_link)
         robustness.bind_plan(conn, candidate.candidate_id, robustness_plan, existing=existing is not None)
+        if absorbed_screen_key is not None:
+            conn.execute(
+                "INSERT INTO candidate_operations(candidate_id,kind,operation_id) VALUES (?,?,?)",
+                (candidate.candidate_id, "screen", absorbed_screen_key),
+            )
         conn.execute(
             "INSERT INTO candidate_operations(candidate_id,kind,operation_id) VALUES (?,?,?)",
             (candidate.candidate_id, kind, operation_id),
@@ -1310,12 +1459,26 @@ class ResearchRegistry:
             hypothesis_id, contract_id, normalise_module(strategy_module), parameters or {},
         ]).encode()).hexdigest()[:32]
 
-    def reserve_screen(self, hypothesis_id, contract_id, strategy_module, parameters, data_sha256="",
-                       *, candidate: CandidateIdentity | None = None, robustness_plan=None, intent_sha=None,
-                       repo_root=Path(".")) -> str:
+    def reserve_screen(
+        self,
+        hypothesis_id,
+        contract_id,
+        strategy_module,
+        parameters,
+        data_sha256="",
+        *,
+        candidate: CandidateIdentity | None = None,
+        robustness_plan=None,
+        intent_sha=None,
+        repo_root=Path("."),
+        gate_version: str = GATE_VERSION_V1,
+        strategy_code_sha256: str = "",
+        exploratory_screen: bool = False,
+    ) -> str:
         """Atomically admit a selectable screen and its durable operation receipt."""
         legacy_key = self.screen_key(hypothesis_id, contract_id, strategy_module, parameters)
         key = candidate.candidate_id if candidate else legacy_key
+        code_sha = candidate.strategy_code_sha256 if candidate is not None else str(strategy_code_sha256 or "")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT contract_id FROM hypotheses WHERE hypothesis_id=?", (hypothesis_id,)).fetchone()
@@ -1339,12 +1502,33 @@ class ResearchRegistry:
                     hypothesis_id, contract_id, normalise_module(strategy_module),
                     canonical_json(parameters or {}), data_sha256):
                     raise ValueError("Screen does not match frozen candidate identity")
-                self._link_candidate(conn, candidate, "screen", key, robustness_plan, intent_sha, repo_root)
-            conn.execute("""INSERT INTO screen_receipts
-                            (screen_key,hypothesis_id,contract_id,strategy_module,parameters_json,state,data_sha256,reserved_at)
-                            VALUES (?,?,?,?,?,'RESERVED',?,?)""",
-                         (key, hypothesis_id, contract_id, normalise_module(strategy_module),
-                          canonical_json(parameters or {}), data_sha256, time.time()))
+                self._link_candidate(
+                    conn,
+                    candidate,
+                    "screen",
+                    key,
+                    robustness_plan,
+                    intent_sha,
+                    repo_root,
+                    exploratory_screen=exploratory_screen,
+                )
+            conn.execute(
+                """INSERT INTO screen_receipts
+                   (screen_key,hypothesis_id,contract_id,strategy_module,parameters_json,
+                    state,data_sha256,reserved_at,gate_version,strategy_code_sha256)
+                   VALUES (?,?,?,?,?,'RESERVED',?,?,?,?)""",
+                (
+                    key,
+                    hypothesis_id,
+                    contract_id,
+                    normalise_module(strategy_module),
+                    canonical_json(parameters or {}),
+                    data_sha256,
+                    time.time(),
+                    str(gate_version or GATE_VERSION_V1),
+                    code_sha,
+                ),
+            )
             control_requests.bind(conn, getattr(self, "control_request_id", None), "screen", key)
         return key
 
@@ -1499,7 +1683,7 @@ class ResearchRegistry:
                 return result
             if verdict == "REJECTED_EARLY":
                 state, reason = "STAGE1_REJECT", "immutable early-rejection trial recorded"
-            elif verdict == "CANDIDATE_FOR_QUALIFICATION" and base["audit_verdict"] is None:
+            elif verdict in CANDIDATE_VERDICTS and base["audit_verdict"] is None:
                 state, reason = ("STAGE3_CANDIDATE_UNAUDITED",
                                  "finalized candidate trial awaiting six-check audit")
             else:
@@ -1678,7 +1862,8 @@ class ResearchRegistry:
                                  strategy_family="", strategy_module="", config_hash="", parameters=None,
                                  data_provenance="unknown", returns=None, diagnostics=None, run_id="",
                                  screen_key=None, simulation_epoch: str = DEFAULT_SIMULATION_EPOCH,
-                                 scenario_id=None, timestamps=None):
+                                 scenario_id=None, timestamps=None,
+                                 gate_version: str = GATE_VERSION_V1):
         """Persist one validation-consuming configuration. Repeats are counted, never merged."""
         epoch = _normalize_epoch(simulation_epoch)
         base = hashlib.sha256(canonical_json([hypothesis_id, contract_id, kind, stage, outcome, config_hash,
@@ -1714,13 +1899,13 @@ class ResearchRegistry:
             conn.execute(
                 "INSERT INTO selection_attempts (attempt_id,attempt_base,run_id,hypothesis_id,contract_id,"
                 "strategy_family,strategy_module,kind,stage,outcome,config_hash,parameters_json,data_provenance,"
-                "returns_observed,returns_json,returns_sha256,diagnostics_json,simulation_epoch,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "returns_observed,returns_json,returns_sha256,diagnostics_json,simulation_epoch,created_at,gate_version) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (attempt_id, base, run_id, hypothesis_id, contract_id, strategy_family,
                  normalise_module(strategy_module), kind, stage, outcome, config_hash,
                  canonical_json(parameters or {}), data_provenance, int(vector is not None), payload,
                  hashlib.sha256(payload.encode()).hexdigest() if vector is not None else "",
-                 canonical_json(diagnostics or {}), epoch, time.time()))
+                 canonical_json(diagnostics or {}), epoch, time.time(), str(gate_version or GATE_VERSION_V1)))
             if screen_key is not None:
                 updated = conn.execute("""UPDATE screen_receipts SET state='FINALIZED',attempt_id=?,finalized_at=?
                                           WHERE screen_key=? AND hypothesis_id=? AND contract_id=? AND state='RESERVED'""",
@@ -2112,6 +2297,7 @@ class ResearchRegistry:
         excluded.extend(item.to_dict() for item in aligned.excluded)
         return {
             "streams": aligned_streams,
+            "index_ns": aligned.index_ns,
             "raw_operation_count": raw_operations,
             "excluded": excluded,
             "raw_attempt_count": raw,
@@ -2202,49 +2388,121 @@ class ResearchRegistry:
         }
 
     def prior_search_floor(self, contract: EvaluationContract):
-        """Historical floor for this contract's selection problem.
-
-        Scoped by ``selection_group_id`` plus ``inherits_selection_from`` when the contract
-        declares them, so re-homing a strategy onto a narrower contract in the same group
-        inherits the higher DSR floor instead of restarting the search.  A legacy contract
-        declares neither, keeps the historical ``asset_class:frequency`` family fallback,
-        and its stored floor is still a ``MAX`` over every prior row: nothing here can
-        lower a floor, and ``contract_search_state`` refuses a relaxing write anyway.
-        """
+        """Monotonic historical K_eff floor across declared/policy group and legacy family."""
         scope = self.selection_scope(contract)
-        family = scope.group_id or f"{contract.asset_class}:{contract.frequency}"
-        marks = ",".join("?" * len(scope.members))
         with self._connect() as conn:
-            state = conn.execute(
-                f"SELECT MAX(s.max_keff_gate),MAX(s.max_noise) FROM contract_search_state s "
-                f"WHERE s.contract_id IN ({marks})", scope.members).fetchone()
-            trial_max = conn.execute(
-                f"SELECT MAX(effective_trials_keff) FROM trials WHERE contract_id IN ({marks})",
-                scope.members).fetchone()[0]
-            if not scope.scoped_by_group:
-                # Pre-#100 behaviour, byte for byte: a later contract version of the same
-                # market/frequency inherits the family's stored floor.
-                family_state = conn.execute(
-                    "SELECT MAX(s.max_keff_gate),MAX(s.max_noise) FROM contract_search_state s "
-                    "JOIN contracts c ON c.contract_id=s.contract_id "
-                    "WHERE s.contract_id=? OR (c.asset_class=? AND c.frequency=?)",
-                    (contract.contract_id, contract.asset_class, contract.frequency)).fetchone()
-                state = (max(float(state[0] or 0.0), float(family_state[0] or 0.0)),
-                         max(float(state[1] or 0.0), float(family_state[1] or 0.0)))
-                family_trial_max = conn.execute(
-                    "SELECT MAX(t.effective_trials_keff) FROM trials t JOIN contracts c "
-                    "ON c.contract_id=t.contract_id WHERE c.asset_class=? AND c.frequency=?",
-                    (contract.asset_class, contract.frequency)).fetchone()[0]
-                trial_max = max(float(trial_max or 0.0), float(family_trial_max or 0.0))
-        return max(float(state[0] or 1.0), float(trial_max or 1.0)), float(state[1] or 0.0), family
+            gov = self._governance_rows(conn)
+            return search_debt.read_keff_floor(conn, contract, scope, gov)
 
-    def update_search_floor(self, contract_id, k_eff_gate, noise):
+    def update_search_floor(self, contract_id, k_eff_gate, noise=0.0, *, group_key: str | None = None):
+        """Monotonically advance K_eff floor in ``selection_group_keff`` (and legacy table)."""
         with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO contract_search_state VALUES (?,?,?,?) ON CONFLICT(contract_id) DO UPDATE SET "
-                "max_keff_gate=MAX(max_keff_gate,excluded.max_keff_gate),"
-                "max_noise=MAX(max_noise,excluded.max_noise),updated_at=excluded.updated_at",
-                (contract_id, float(k_eff_gate), float(noise), time.time()))
+            conn.execute("BEGIN IMMEDIATE")
+            search_debt.update_keff_floor(conn, contract_id, k_eff_gate, noise, group_key=group_key)
+
+    def record_tier1_sweep(
+        self,
+        *,
+        selection_group_id: str,
+        contract_id: str,
+        n_cells: int,
+        k_eff_tier1: float,
+        code_sha256: str,
+        dataset_sha256: str,
+        sweep_id: str | None = None,
+    ) -> str:
+        """Append an immutable Tier-1 sweep receipt to prevent uncounted dark-matter search."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return search_debt.record_tier1_sweep(
+                conn,
+                selection_group_id=selection_group_id,
+                contract_id=contract_id,
+                n_cells=n_cells,
+                k_eff_tier1=k_eff_tier1,
+                code_sha256=code_sha256,
+                dataset_sha256=dataset_sha256,
+                sweep_id=sweep_id,
+            )
+
+    def tier1_sweeps_for_group(self, contract_or_group: EvaluationContract | str) -> list[dict]:
+        """Return distinct Tier-1 sweep receipts belonging to a contract or policy group."""
+        scope = self.selection_scope(contract_or_group) if isinstance(contract_or_group, EvaluationContract) else None
+        with self._connect() as conn:
+            gov = self._governance_rows(conn) if scope is not None else {}
+            return search_debt.tier1_sweeps_for_group(
+                conn, contract_or_group, scope=scope, governance_rows=gov
+            )
+
+    def tier1_keff_for_group(self, contract_or_group: EvaluationContract | str) -> float:
+        """Total correlation-adjusted Tier-1 effective trials logged for this group."""
+        return float(sum(float(r["k_eff_tier1"]) for r in self.tier1_sweeps_for_group(contract_or_group)))
+
+    def active_book_return_streams(
+        self, contract: EvaluationContract, *, exclude_run_id: str = ""
+    ) -> list[dict]:
+        """Return promoted/candidate peer trial return references in this effective group."""
+        scope = self.selection_scope(contract)
+        verdicts = sorted(CANDIDATE_VERDICTS | {"PROMOTED"})
+        v_marks = ",".join("?" * len(verdicts))
+        with self._connect() as conn:
+            _, members, _ = search_debt.resolve_effective_group(
+                contract, scope, self._governance_rows(conn)
+            )
+            marks = ",".join("?" * len(members))
+            rows = conn.execute(
+                "SELECT run_id, contract_id, returns_parquet_path, returns_json FROM trials "
+                f"WHERE contract_id IN ({marks}) AND run_id != ? "
+                f"AND verdict IN ({v_marks}) ORDER BY created_at, run_id",
+                (*members, str(exclude_run_id), *verdicts),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_correlated_lineage_links(
+        self,
+        hypothesis_id: str,
+        correlated_hypotheses: dict[str, float],
+        contract_id: str,
+        *,
+        evidence_id: str = "",
+    ) -> int:
+        """Persist append-only return-correlation lineage edges between hypotheses."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return search_debt.record_correlated_lineage_links(
+                conn, hypothesis_id, correlated_hypotheses, contract_id, evidence_id=evidence_id
+            )
+
+    def detect_correlated_lineage(
+        self,
+        contract: EvaluationContract,
+        hypothesis_id: str,
+        candidate_returns,
+        *,
+        timestamps_ns=None,
+        threshold: float = CORR_LINEAGE_THRESHOLD,
+        min_overlap: int = 10,
+    ) -> dict:
+        """Detect prior hypotheses whose returns correlate >= threshold across policy group."""
+        scope = self.selection_scope(contract)
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            gov = self._governance_rows(conn)
+            return search_debt.detect_correlated_lineage(
+                conn,
+                contract,
+                scope,
+                gov,
+                hypothesis_id,
+                candidate_returns,
+                timestamps_ns=timestamps_ns,
+                artifact_timestamps_fn=self._artifact_timestamps,
+                lineage_fn=self._lineage,
+                candidate_usage_fn=self._candidate_usage,
+                lineage_cap=LINEAGE_CAP,
+                threshold=threshold,
+                min_overlap=min_overlap,
+            )
 
     def load_prior_trial_returns(self, contract_id, expected_len, simulation_epoch: str = DEFAULT_SIMULATION_EPOCH):
         try:

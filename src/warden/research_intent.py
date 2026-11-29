@@ -293,8 +293,55 @@ def approve(conn, hypothesis_id, resolved, principal, *, preview=False, owner_ap
         if tuple(old) != (sha, canonical_json(document)):
             raise ValueError("Registered research intent is immutable; material plan changes need a related hypothesis")
         return sha
-    for table in ("candidate_admissions", "screen_receipts", "trials", "attempt_receipts", "selection_attempts"):
+    for table in ("trials", "attempt_receipts"):
         if conn.execute(f"SELECT 1 FROM {table} WHERE hypothesis_id=? LIMIT 1", (hypothesis_id,)).fetchone():
+            raise ValueError("Cannot approve research intent after prior attempts; register a related hypothesis")
+    # PR-3 ceremony inversion: allow freezing intent when the ONLY prior activity is
+    # finalized gates_v2 Stage 1 PASS screen(s) matching the planned strategy_module,
+    # contract_id, and dataset_sha256. Any REJECT, interrupted, legacy gates_v1 screen,
+    # or drifted dataset/module refuses fail-closed.
+    planned_module = resolved["plan"]["strategy_module"].removeprefix("./")
+    screen_cols = {r[1] for r in conn.execute("PRAGMA table_info(screen_receipts)").fetchall()}
+    gv_expr = "r.gate_version" if "gate_version" in screen_cols else "'gates_v1'"
+    screen_rows = conn.execute(
+        f"SELECT r.screen_key,r.state,r.attempt_id,r.contract_id,r.strategy_module,"
+        f"r.data_sha256,{gv_expr} AS gv,a.outcome FROM screen_receipts r "
+        "LEFT JOIN selection_attempts a ON a.attempt_id=r.attempt_id "
+        "WHERE r.hypothesis_id=?",
+        (hypothesis_id,),
+    ).fetchall()
+    allowed_attempt_ids: set[str] = set()
+    allowed_screen_keys: set[str] = set()
+    for sk, st, aid, cid, mod, d_sha, gv, outcome in screen_rows:
+        if (
+            st != "FINALIZED"
+            or gv != "gates_v2"
+            or outcome != "PASS"
+            or not aid
+            or str(cid or "") != resolution["contract_id"]
+            or str(d_sha or "") != resolution["dataset_sha256"]
+            or str(mod or "").removeprefix("./") != planned_module
+        ):
+            raise ValueError("Cannot approve research intent after prior attempts; register a related hypothesis")
+        allowed_attempt_ids.add(str(aid))
+        allowed_screen_keys.add(str(sk))
+    for (cid_adm,) in conn.execute(
+        "SELECT candidate_id FROM candidate_admissions WHERE hypothesis_id=?",
+        (hypothesis_id,),
+    ).fetchall():
+        ops = conn.execute(
+            "SELECT kind,operation_id FROM candidate_operations WHERE candidate_id=?",
+            (cid_adm,),
+        ).fetchall()
+        if not ops or any(k != "screen" or str(op_id) not in allowed_screen_keys for k, op_id in ops):
+            raise ValueError("Cannot approve research intent after prior attempts; register a related hypothesis")
+    for aid, kind in conn.execute(
+        "SELECT attempt_id,kind FROM selection_attempts WHERE hypothesis_id=?",
+        (hypothesis_id,),
+    ).fetchall():
+        if kind == "technical_preflight":
+            continue
+        if str(aid) not in allowed_attempt_ids:
             raise ValueError("Cannot approve research intent after prior attempts; register a related hypothesis")
     conn.execute("INSERT INTO research_intents VALUES (?,?,?,?,?)",
                  (hypothesis_id, sha, canonical_json(document), principal, time.time()))
@@ -349,6 +396,32 @@ def binding(conn, candidate, robustness_plan, intent_sha):
     return {**value, "binding_sha256": digest(value)}
 
 
+def _is_exploratory_pass_only_candidate(conn, candidate_id: str) -> bool:
+    """True when ``candidate_id`` only ran an exploratory ``gates_v2`` Stage 1 ``PASS`` screen."""
+    has_binding = (
+        conn.execute(
+            "SELECT 1 FROM candidate_intent_bindings WHERE candidate_id=?",
+            (candidate_id,),
+        ).fetchone()
+        is not None
+    )
+    if has_binding:
+        return False
+    screen_cols = {r[1] for r in conn.execute("PRAGMA table_info(screen_receipts)").fetchall()}
+    gv_expr = "r.gate_version" if "gate_version" in screen_cols else "'gates_v1'"
+    ops = conn.execute(
+        f"SELECT o.kind,r.state,{gv_expr},a.outcome FROM candidate_operations o "
+        "LEFT JOIN screen_receipts r ON o.kind='screen' AND r.screen_key=o.operation_id "
+        "LEFT JOIN selection_attempts a ON a.attempt_id=r.attempt_id "
+        "WHERE o.candidate_id=?",
+        (candidate_id,),
+    ).fetchall()
+    return bool(ops) and all(
+        k == "screen" and st == "FINALIZED" and gv == "gates_v2" and out == "PASS"
+        for k, st, gv, out in ops
+    )
+
+
 def record_review(conn, candidate, robustness_plan, intent_sha, review, principal, *,
                   prior_memory=None, preview=False, owner_approval=None):
     principal = _principal(principal)
@@ -374,7 +447,12 @@ def record_review(conn, candidate, robustness_plan, intent_sha, review, principa
         if old[0] != canonical_json(payload):
             raise ValueError("Conformance review digest collision")
         return review_id
-    if conn.execute("SELECT 1 FROM candidate_admissions WHERE candidate_id=?", (candidate.candidate_id,)).fetchone():
+    if (
+        conn.execute(
+            "SELECT 1 FROM candidate_admissions WHERE candidate_id=?", (candidate.candidate_id,)
+        ).fetchone()
+        and not _is_exploratory_pass_only_candidate(conn, candidate.candidate_id)
+    ):
         raise ValueError("Conformance review cannot be replaced after scored admission")
     conn.execute("INSERT INTO conformance_reviews VALUES (?,?,?,?,?,?,?,?)",
                  (review_id, candidate.candidate_id, candidate.hypothesis_id, intent_sha,
@@ -401,10 +479,16 @@ def require_review(conn, candidate, robustness_plan, intent_sha):
         if tuple(existing) != expected:
             raise ValueError("Frozen candidate intent binding changed")
         return expected
+    is_exploratory_promo = False
     if conn.execute("SELECT 1 FROM candidate_admissions WHERE candidate_id=?", (candidate.candidate_id,)).fetchone():
-        raise ValueError("Historical candidate has no pre-outcome intent binding; review required")
-    previous = conn.execute("SELECT candidate_id FROM candidate_admissions WHERE hypothesis_id=?",
-                            (candidate.hypothesis_id,)).fetchall()
+        if not _is_exploratory_pass_only_candidate(conn, candidate.candidate_id):
+            raise ValueError("Historical candidate has no pre-outcome intent binding; review required")
+        is_exploratory_promo = True
+    previous = conn.execute(
+        "SELECT candidate_id FROM candidate_admissions WHERE hypothesis_id=?"
+        + (" AND candidate_id != ?" if is_exploratory_promo else ""),
+        (candidate.hypothesis_id, candidate.candidate_id) if is_exploratory_promo else (candidate.hypothesis_id,),
+    ).fetchall()
     if previous:
         if not payload["revision"] or payload["predecessor_candidate_id"] not in {r[0] for r in previous}:
             raise ValueError("Material revision requires approved attribution to an admitted predecessor")

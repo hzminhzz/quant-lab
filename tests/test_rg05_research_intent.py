@@ -12,11 +12,13 @@ from warden.runner import ExperimentRunner
 def test_unapproved_intent_refused_before_scored_screen(tiny_repo):
     fixture = tiny_repo()
     runner = ExperimentRunner(registry=fixture.registry, repo_root=fixture.repo)
+    report = runner.run_stage1_screen(fixture.spec)
+    assert report.strategy_family == "rules_ts"
     with pytest.raises(ValueError, match="research intent"):
-        runner.run_stage1_screen(fixture.spec)
+        runner.run_spec(fixture.spec)
     with sqlite3.connect(fixture.registry.db_path) as conn:
-        assert conn.execute("SELECT count(*) FROM candidate_admissions").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM selection_attempts").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM selection_attempts").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM trials").fetchone()[0] == 0
 
 
 def approve(fixture, *, incremental=False, benchmark_source=None, **plan_overrides):
@@ -444,7 +446,7 @@ def test_v5_migration_preserves_historical_trial_and_receipt(tiny_repo):
         conn.execute("PRAGMA user_version=5")
     migrated = ResearchRegistry(f.registry.db_path)
     with sqlite3.connect(migrated.db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
         for table, rows in snapshots.items():
             assert conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() == rows
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() == before

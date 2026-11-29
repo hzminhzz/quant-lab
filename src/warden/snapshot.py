@@ -15,6 +15,13 @@ from typing import Any
 from warden.contract_source import active_contract_paths, resolve_contract_source
 from warden.contracts import EvaluationContract, load_contract
 from warden.lifecycle import LifecycleRegistry, load_lifecycle_registry
+from warden_ops.venue_policy import (
+    SelectionGroupResolutionError,
+    VenuePolicy,
+    VenuePolicyError,
+    load_venue_policy,
+    require_selection_group,
+)
 
 __all__ = [
     "AmbiguousMarketSnapshotError",
@@ -59,6 +66,11 @@ class MarketSnapshot:
     lifecycle_status: str
     is_auto_variant: bool
     contract_path: str
+    capability: str = "TIER2_ADMITTED"
+    tier1_ready: bool = True
+    tier2_ready: bool = True
+    selection_group_id: str = ""
+    blocking_reasons: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-safe dictionary that excludes ``holdout_data_path``."""
@@ -72,14 +84,65 @@ def _rel_posix(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
+def _safe_load_venue_policy(root: Path) -> VenuePolicy | None:
+    """Load the trusted venue policy once, or ``None`` when absent/untrusted."""
+    try:
+        return load_venue_policy(root)
+    except VenuePolicyError:
+        return None
+
+
+def _resolve_capability(
+    contract: EvaluationContract,
+    entry: Any,
+    archived: Any,
+    policy: VenuePolicy | None,
+) -> tuple[str, bool, bool, str, tuple[str, ...]]:
+    if (entry is not None and entry.blocking) or archived is not None:
+        reasons: list[str] = []
+        if entry is not None and entry.blocking:
+            reasons.append(f"lifecycle_blocked: {entry.status}: {entry.reason}")
+        if archived is not None:
+            reasons.append(f"archived_contract: {archived.archive_path}")
+        return ("CLOSED", False, False, "", tuple(reasons))
+
+    if policy is None:
+        return ("TIER2_ADMITTED", True, True, "", ())
+
+    try:
+        selection_group_id = require_selection_group(
+            policy, contract.asset_class, contract.frequency
+        )
+    except SelectionGroupResolutionError as exc:
+        return (
+            "TIER1_ONLY",
+            True,
+            False,
+            "",
+            (f"unmapped_venue_policy: {exc}",),
+        )
+
+    return ("TIER2_ADMITTED", True, True, selection_group_id, ())
+
+
 def _build_snapshot(
     contract: EvaluationContract,
     contract_path: Path,
     root: Path,
     lifecycle: LifecycleRegistry,
+    *,
+    policy: VenuePolicy | None = None,
 ) -> MarketSnapshot:
     entry = lifecycle.entry(contract.contract_id)
-    lifecycle_status = entry.status if entry is not None else "OPEN"
+    archived = lifecycle.archived_entry(contract.contract_id)
+    lifecycle_status = (
+        entry.status
+        if entry is not None
+        else ("ARCHIVED" if archived is not None else "OPEN")
+    )
+    capability, tier1_ready, tier2_ready, selection_group_id, blocking_reasons = (
+        _resolve_capability(contract, entry, archived, policy)
+    )
     exp_candidate = root / contract.exploratory_data_path
     exp_exists = exp_candidate.is_file()
     resolved_exp = str(exp_candidate.resolve()) if exp_exists else ""
@@ -101,6 +164,11 @@ def _build_snapshot(
         lifecycle_status=lifecycle_status,
         is_auto_variant=contract.contract_id.startswith("AUTO_"),
         contract_path=_rel_posix(contract_path, root),
+        capability=capability,
+        tier1_ready=tier1_ready,
+        tier2_ready=tier2_ready,
+        selection_group_id=selection_group_id,
+        blocking_reasons=blocking_reasons,
     )
 
 
@@ -115,6 +183,7 @@ def list_market_snapshots(
     """List active contracts as :class:`MarketSnapshot` records in deterministic order."""
     root = Path(repo_root)
     lifecycle = load_lifecycle_registry(root)
+    policy = _safe_load_venue_policy(root)
     ac_filter = asset_class.strip().lower() if asset_class else None
     freq_filter = frequency.strip().lower() if frequency else None
 
@@ -132,7 +201,7 @@ def list_market_snapshots(
             continue
         if freq_filter is not None and contract.frequency.lower() != freq_filter:
             continue
-        snapshots.append(_build_snapshot(contract, path, root, lifecycle))
+        snapshots.append(_build_snapshot(contract, path, root, lifecycle, policy=policy))
 
     snapshots.sort(key=lambda s: (s.asset_class, s.frequency, s.is_auto_variant, s.contract_id))
     return snapshots
@@ -151,7 +220,8 @@ def resolve_market_snapshot(selector: str, repo_root: Path | str = ".") -> Marke
         lifecycle.assert_open(raw)
         src = resolve_contract_source(root, raw, allow_archive=False)
         contract = load_contract(src.path)
-        return _build_snapshot(contract, src.path, root, lifecycle)
+        policy = _safe_load_venue_policy(root)
+        return _build_snapshot(contract, src.path, root, lifecycle, policy=policy)
 
     asset_part, freq_part = raw.split("/", 1)
     ac = asset_part.strip().lower()

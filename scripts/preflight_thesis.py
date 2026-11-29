@@ -22,9 +22,12 @@ from pathlib import Path
 import polars as pl
 
 from warden.cli import MANIFEST_FILE, check_worktree
+from warden.contract_source import ArchivedContractRefused
 from warden.contracts import EvaluationContract, load_contract, validate_panel_feed_spec
+from warden.lifecycle import ContractLifecycleBlocked
 from warden.provenance import resolve_dataset
 from warden.runner import require_execution_columns
+from warden.snapshot import resolve_market_snapshot
 from warden_ops.readonly import open_readonly
 
 ROOT = Path(".")
@@ -76,14 +79,17 @@ def manifest_state() -> dict:
 def contract_card(cid: str, registry: Path) -> dict:
     card: dict = {"contract_id": cid}
     try:
-        path = ROOT / "contracts" / f"{cid.lower()}.yaml"
-        if not path.is_file():
-            path = ROOT / "contracts" / f"{cid.lower()}.yml"
-        contract = load_contract(path)  # filesystem only; no registry construction
+        snap = resolve_market_snapshot(cid, ROOT)  # filesystem/lifecycle only; no registry construction
+        contract = load_contract(ROOT / snap.contract_path)
+    except (ContractLifecycleBlocked, ArchivedContractRefused) as exc:
+        card["lifecycle_blocked"] = True
+        card["contract_error"] = f"{type(exc).__name__}: {exc}"
+        return card
     except Exception as exc:  # noqa: BLE001
         card["contract_error"] = f"{type(exc).__name__}: {exc}"
         return card
     card.update(
+        contract_id=contract.contract_id,
         asset_class=contract.asset_class, frequency=contract.frequency,
         execution_mode=contract.execution_mode,
         execution_delay_bars=contract.execution_delay_bars,
@@ -91,7 +97,12 @@ def contract_card(cid: str, registry: Path) -> dict:
         cost_bps_per_side=contract.taker_fee_bps + contract.slippage_bps,
         cost_bps_round_trip=2 * (contract.taker_fee_bps + contract.slippage_bps),
         val_start=str(contract.val_start), val_end=str(contract.val_end),
-        holdout_start=str(contract.holdout_start))
+        holdout_start=str(contract.holdout_start),
+        capability=getattr(snap, "capability", ""),
+        tier2_ready=getattr(snap, "tier2_ready", None),
+        selection_group_id=getattr(snap, "selection_group_id", ""),
+        blocking_reasons=list(getattr(snap, "blocking_reasons", ()) or ()),
+    )
     try:
         dataset = resolve_dataset(contract, ROOT)  # hashes the pinned file; writes nothing
         data_path = ROOT / dataset.path

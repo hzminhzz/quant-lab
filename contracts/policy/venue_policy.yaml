@@ -1,7 +1,6 @@
-# Owner-approved restricted index intraday research policy (R03).
+# Owner-approved multi-asset exploratory research policy (R03 + 2026-11-29 expansion).
 # Exact bytes are pinned by contracts/policy/venue_policy.approval.json; install and verify
-# through the trusted appliance lifecycle. Covers only indices/intraday: no other asset
-# class or cadence is mapped, and an unmapped domain refuses a new contract.
+# through the trusted appliance lifecycle. Unmapped domains refuse a new contract.
 version: 1
 train_start: '2018-01-01T00:00:00Z'
 val_start: '2023-01-01T00:00:00Z'
@@ -23,3 +22,40 @@ asset_classes:
       index_minute_ES: '37bfa4bdc0dff33d515a91739ae5d8bab71a237f5727d5518703edcd116d3ef1'
     selection_groups:
       intraday: LEGACY_INDICES_1H
+      daily: INDICES_DAILY
+  crypto_perps:
+    taker_fee_bps: 4.0
+    slippage_bps: 2.0
+    funding_bps_per_8h: 1.0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: LEGACY_CRYPTO_PERPS_1H
+      daily: CRYPTO_PERPS_DAILY
+  fx:
+    taker_fee_bps: 0.2
+    slippage_bps: 0.5
+    funding_bps_per_8h: 0.0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: LEGACY_FX_MAJORS_1H
+      daily: LEGACY_FX_MAJORS_1D
+  commodities:
+    taker_fee_bps: 0.5
+    slippage_bps: 0.5
+    funding_bps_per_8h: 0.0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: COMMODITIES_INTRADAY
+      daily: COMMODITIES_DAILY
+  multi_asset:
+    taker_fee_bps: 0.5
+    slippage_bps: 0.5
+    funding_bps_per_8h: 0.0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: MULTI_ASSET_INTRADAY
+      daily: MULTI_ASSET_DAILY

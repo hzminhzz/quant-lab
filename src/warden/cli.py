@@ -1027,9 +1027,10 @@ def cmd_data_catalog(args: argparse.Namespace, runner: Any) -> int:
             print(json.dumps(envelope(True, payload, "warden.data-catalog", "allow")))
         else:
             status = "ready" if snap.exploratory_exists else "missing_local_file"
+            group = snap.selection_group_id or "-"
             print(
                 f"{snap.market} -> {snap.contract_id} | {snap.exploratory_data_path} "
-                f"| sha256={snap.data_snapshot_sha256[:12]} | {status}"
+                f"| sha256={snap.data_snapshot_sha256[:12]} | {snap.capability} | group={group} | {status}"
             )
         return 0
 
@@ -1046,7 +1047,11 @@ def cmd_data_catalog(args: argparse.Namespace, runner: Any) -> int:
     else:
         for s in items:
             status = "ready" if s.exploratory_exists else "missing"
-            print(f"{s.market:18s} {s.contract_id:28s} {s.exploratory_data_path} [{status}]")
+            group = s.selection_group_id or "-"
+            print(
+                f"{s.market:18s} {s.contract_id:28s} {s.capability:14s} {group:24s} "
+                f"{s.exploratory_data_path} [{status}]"
+            )
     return 0
 
 

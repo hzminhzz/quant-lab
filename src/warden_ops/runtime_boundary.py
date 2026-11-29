@@ -7,12 +7,39 @@ separate existing lifecycle and never this admission path.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from warden.lease import mutation_lease
 from warden.registry import SCHEMA_VERSION, ResearchRegistry
+
+_PROTECTED_EVALUATOR_PATHS = (
+    "src/warden",
+    "src/warden_ops",
+    "src/warden_evidence",
+    "contracts",
+    ".warden_manifest.sha256",
+)
+
+
+def _is_clean_evaluator_checkout(root: Path) -> bool:
+    """True when root is a git checkout with verified manifest/AST and clean protected evaluator paths."""
+    if not (root / ".warden_manifest.sha256").is_file() or not (root / ".git").exists():
+        return False
+    from warden_ops.integrity import check_worktree
+
+    if not check_worktree(root):
+        return False
+    proc = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "--", *_PROTECTED_EVALUATOR_PATHS],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == ""
 
 
 def require_mutation_context(root: Path, db_path: Path) -> None:
@@ -32,9 +59,11 @@ def require_mutation_context(root: Path, db_path: Path) -> None:
         observed = app.observe()
         if not observed["healthy"] or observed["release_id"] != release:
             raise ValueError("mutation requires the same healthy installed appliance")
-    # A source checkout is for engineering. A linked ledger is not a scratch
-    # fixture, even if it happens to have a compatible schema. Also refuse an
-    # explicit path into a real source checkout, regardless of the caller root.
+    # Allow direct execution from a git checkout whose protected evaluator/contract
+    # files pass check_worktree and have zero uncommitted edits; strategy files remain inputs.
+    elif _is_clean_evaluator_checkout(root) and db.resolve() == db:
+        pass
+    # A dirty source checkout or symlinked ledger is not permitted.
     else:
         owners = (root, db.parent.parent)
         copied_source = any((owner / "src/warden/registry.py").is_file() for owner in owners)

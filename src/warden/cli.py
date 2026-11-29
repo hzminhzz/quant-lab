@@ -159,16 +159,26 @@ def cmd_verify_causality(args: argparse.Namespace, runner: ExperimentRunner) -> 
     return 0 if proof["verified"] else 1
 
 
+def _default_db_path() -> Path:
+    configured = os.environ.get("WARDEN_DB", "").strip()
+    return Path(configured).expanduser() if configured else Path("registry/registry.db")
+
+
 def _get_runner(readonly: bool = False, *, auto_preflight: bool = False):
     global ExperimentRunner
     if ExperimentRunner is None:
         from warden.runner import ExperimentRunner as _ExperimentRunner
 
         ExperimentRunner = _ExperimentRunner
+    db_path = _default_db_path()
     if readonly:
         from warden_ops.readonly import ReadOnlyResearchRegistry
 
-        runner = ExperimentRunner(registry=ReadOnlyResearchRegistry(Path("registry/registry.db")))
+        runner = ExperimentRunner(registry=ReadOnlyResearchRegistry(db_path))
+    elif os.environ.get("WARDEN_DB", "").strip():
+        from warden.registry import ResearchRegistry
+
+        runner = ExperimentRunner(registry=ResearchRegistry(db_path))
     else:
         runner = ExperimentRunner()
     if auto_preflight:
@@ -1329,7 +1339,7 @@ def main(argv: list[str] | None = None) -> int:
             from warden_ops.runtime_boundary import require_mutation_context
 
             try:
-                require_mutation_context(Path.cwd(), Path("registry/registry.db"))
+                require_mutation_context(Path.cwd(), _default_db_path())
             except (OSError, ValueError) as exc:
                 print(f"REFUSED: {exc}", file=sys.stderr)
                 code = 2
@@ -1337,11 +1347,11 @@ def main(argv: list[str] | None = None) -> int:
         if (not approval_preview and decision.allow
                 and (not decision.approval_required or _human_approved(args, policy_key))
                 and args.subcommand in BATCH_LEASED_COMMANDS):
-            active_lease = mutation_lease(Path("registry/registry.db"))
+            active_lease = mutation_lease(_default_db_path())
             active_lease.__enter__()
             lease_acquired = True
             try:
-                require_mutation_context(Path.cwd(), Path("registry/registry.db"))
+                require_mutation_context(Path.cwd(), _default_db_path())
             except (OSError, ValueError) as exc:
                 print(f"REFUSED: {exc}", file=sys.stderr)
                 code = 2
@@ -1373,7 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
             from warden.registry import ResearchRegistry
             from warden.runner import ExperimentRunner as _BatchRunner
 
-            runner = _BatchRunner(registry=ResearchRegistry(Path("registry/registry.db"),
+            runner = _BatchRunner(registry=ResearchRegistry(_default_db_path(),
                                  readonly=args.subcommand != "authorize-holdout-batch"))
             code = cmd_holdout_batch(args, runner)
         elif args.subcommand in {"approve-research-intent", "record-conformance", "describe-candidate", "close-hypothesis"}:
@@ -1381,7 +1391,7 @@ def main(argv: list[str] | None = None) -> int:
                 from warden.registry import ResearchRegistry
                 from warden.runner import ExperimentRunner as _IntentRunner
 
-                runner = _IntentRunner(registry=ResearchRegistry(Path("registry/registry.db"), readonly=True))
+                runner = _IntentRunner(registry=ResearchRegistry(_default_db_path(), readonly=True))
             else:
                 runner = _get_runner(readonly=False)
             code = cmd_research_intent(args, runner)
@@ -1421,15 +1431,15 @@ def main(argv: list[str] | None = None) -> int:
                 from warden_ops.readonly import ReadOnlyResearchRegistry
 
                 runner = SimpleNamespace(
-                    registry=ReadOnlyResearchRegistry(Path("registry/registry.db")),
+                    registry=ReadOnlyResearchRegistry(_default_db_path()),
                     repo_root=Path("."),
                 )
             elif args.subcommand == "advance":
                 # advance leases per spec; the one-time construction/migration here is the
                 # only registry-wide window, and it closes before the batch starts.
-                with mutation_lease(Path("registry/registry.db")):
+                with mutation_lease(_default_db_path()):
                     try:
-                        require_mutation_context(Path.cwd(), Path("registry/registry.db"))
+                        require_mutation_context(Path.cwd(), _default_db_path())
                     except (OSError, ValueError) as exc:
                         print(f"REFUSED: {exc}", file=sys.stderr)
                         code = 2

@@ -6,9 +6,11 @@ import hashlib
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
+import polars as pl
 import pytest
 import yaml
 
@@ -233,12 +235,27 @@ def test_cli_defaults_to_colab_backend(tmp_path: Path) -> None:
     assert mock_run.call_args.args[0].high_mem is True
 
 
-def _write_snapshot_repo(tmp_path: Path, parquet_bytes: bytes = b"PAR1snapshot-test") -> str:
+def _write_snapshot_repo(tmp_path: Path, parquet_bytes: bytes | None = None) -> str:
     data_dir = tmp_path / "data" / "exploratory"
     data_dir.mkdir(parents=True, exist_ok=True)
     parquet_path = data_dir / "crypto_perps_4h.parquet"
-    parquet_path.write_bytes(parquet_bytes)
-    sha = hashlib.sha256(parquet_bytes).hexdigest()
+    if parquet_bytes is None:
+        df = pl.DataFrame(
+            {
+                "timestamp": [
+                    datetime(2024, 6, 1, 0, 0, tzinfo=UTC),
+                    datetime(2024, 12, 31, 20, 0, tzinfo=UTC),
+                    datetime(2025, 1, 1, 0, 0, tzinfo=UTC),
+                    datetime(2025, 2, 1, 0, 0, tzinfo=UTC),
+                ],
+                "asset": ["BTCUSDT", "BTCUSDT", "BTCUSDT", "BTCUSDT"],
+                "close": [60000.0, 90000.0, 91000.0, 95000.0],
+            }
+        )
+        df.write_parquet(parquet_path)
+    else:
+        parquet_path.write_bytes(parquet_bytes)
+    sha = hashlib.sha256(parquet_path.read_bytes()).hexdigest()
 
     contracts_dir = tmp_path / "contracts"
     contracts_dir.mkdir(parents=True, exist_ok=True)
@@ -274,14 +291,16 @@ def _write_snapshot_repo(tmp_path: Path, parquet_bytes: bytes = b"PAR1snapshot-t
 
 
 def test_local_runner_resolves_market_and_contract_snapshots(tmp_path: Path) -> None:
-    _write_snapshot_repo(tmp_path, b"PAR1snapshot-test-ok")
+    _write_snapshot_repo(tmp_path)
     script = tmp_path / "job.py"
     script.write_text(
         "import json, os\n"
         "from pathlib import Path\n"
+        "import polars as pl\n"
         "p = Path(os.environ['QUANT_SLICE_DIR']) / 'CRYPTO_PERPS_4H_V1' / 'crypto_perps_4h.parquet'\n"
+        "df = pl.read_parquet(p)\n"
         "odir = Path(os.environ['QUANT_OUTPUT_DIR'])\n"
-        "(odir / 'out.json').write_text(json.dumps({'bytes': len(p.read_bytes())}))\n",
+        "(odir / 'out.json').write_text(json.dumps({'rows': df.height, 'max_ts': df['timestamp'].max().isoformat()}))\n",
         encoding="utf-8",
     )
 
@@ -296,9 +315,12 @@ def test_local_runner_resolves_market_and_contract_snapshots(tmp_path: Path) -> 
             "output_dir": str(out_market),
         }
     )
+    assert spec_market.split == "train"
     res_market = cr.LocalRunner(repo_root=tmp_path).run(spec_market)
     assert res_market.exit_code == 0
-    assert json.loads((out_market / "out.json").read_text()) == {"bytes": len(b"PAR1snapshot-test-ok")}
+    market_out = json.loads((out_market / "out.json").read_text())
+    assert market_out["rows"] == 2
+    assert market_out["max_ts"] == "2024-12-31T20:00:00+00:00"
     assert "CRYPTO_PERPS_4H_V1" in res_market.slice_digests
 
     out_contract = tmp_path / "out_contract"
@@ -309,12 +331,28 @@ def test_local_runner_resolves_market_and_contract_snapshots(tmp_path: Path) -> 
             "code_paths": [],
             "dataset_slices": [],
             "contract": "CRYPTO_PERPS_4H_V1",
+            "split": "exploratory",
             "output_dir": str(out_contract),
         }
     )
     res_contract = cr.LocalRunner(repo_root=tmp_path).run(spec_contract)
     assert res_contract.exit_code == 0
-    assert json.loads((out_contract / "out.json").read_text()) == {"bytes": len(b"PAR1snapshot-test-ok")}
+    contract_out = json.loads((out_contract / "out.json").read_text())
+    assert contract_out["rows"] == 4
+    assert contract_out["max_ts"] == "2025-02-01T00:00:00+00:00"
+
+    with pytest.raises(ValueError, match="INVALID_SPLIT"):
+        cr.JobSpec.from_dict(
+            {
+                "job_id": "snap-bad-split",
+                "command": [sys.executable, "-c", "print(1)"],
+                "code_paths": [],
+                "dataset_slices": [],
+                "market": "crypto_perps/4h",
+                "split": "holdout",
+                "output_dir": str(tmp_path / "out_bad_split"),
+            }
+        )
 
 
 def test_local_runner_rejects_tampered_snapshot_and_conflicting_jobspec(tmp_path: Path) -> None:

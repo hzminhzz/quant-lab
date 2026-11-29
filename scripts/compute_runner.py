@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ DEFAULT_HIGH_MEM = True
 FORBIDDEN_PATH_PARTS = frozenset({"holdout", "private"})
 EXCLUDED_CODE_PARTS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"})
 MANIFEST_FILENAME = "slice_manifest.json"
+VALID_SPLITS = frozenset({"train", "exploratory"})
 
 
 def _assert_safe_path(path: Path, *, role: str = "slice") -> Path:
@@ -147,6 +149,7 @@ class JobSpec:
     output_dir: str
     market: str | None = None
     contract: str | None = None
+    split: str = "train"
     gpu: str | None = None
     high_mem: bool = DEFAULT_HIGH_MEM
     session_pool: str | None = None
@@ -156,6 +159,8 @@ class JobSpec:
     def __post_init__(self) -> None:
         if (self.market or "").strip() and (self.contract or "").strip():
             raise ValueError("JOBSPEC_CONFLICT: specify either 'market' or 'contract', not both")
+        if self.split not in VALID_SPLITS:
+            raise ValueError(f"INVALID_SPLIT:{self.split}: expected one of {sorted(VALID_SPLITS)}")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> JobSpec:
@@ -167,6 +172,7 @@ class JobSpec:
             output_dir=str(data["output_dir"]),
             market=str(data["market"]) if data.get("market") is not None else None,
             contract=str(data["contract"]) if data.get("contract") is not None else None,
+            split=str(data.get("split", "train")),
             gpu=data.get("gpu"),
             high_mem=bool(data.get("high_mem", DEFAULT_HIGH_MEM)),
             session_pool=data.get("session_pool"),
@@ -179,7 +185,27 @@ class JobSpec:
         return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
-def _resolve_job_slices(spec: JobSpec, repo_root: Path) -> list[DatasetSliceSpec]:
+def _fence_train_parquet(source_path: Path, val_start_iso: str, dest_dir: Path) -> Path:
+    """Filter a verified exploratory Parquet strictly below ``val_start`` for Tier-1."""
+    import polars as pl
+
+    cutoff = datetime.fromisoformat(val_start_iso)
+    cutoff_utc = cutoff.astimezone(UTC) if cutoff.tzinfo is not None else cutoff.replace(tzinfo=UTC)
+    lf = pl.scan_parquet(source_path)
+    ts_dtype = lf.collect_schema()["timestamp"]
+    cutoff_lit = cutoff_utc.replace(tzinfo=None) if getattr(ts_dtype, "time_zone", None) is None else cutoff_utc
+    filtered = lf.filter(pl.col("timestamp") < cutoff_lit).collect()
+    if filtered.height == 0:
+        raise ValueError(f"EMPTY_TRAIN_SLICE:{source_path}:val_start={val_start_iso}")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_path = dest_dir / source_path.name
+    filtered.write_parquet(out_path)
+    return out_path
+
+
+def _resolve_job_slices(
+    spec: JobSpec, repo_root: Path, *, work_dir: Path | None = None
+) -> list[DatasetSliceSpec]:
     """Resolve explicit dataset_slices plus any ``market`` or ``contract`` MarketSnapshot."""
     slices = list(spec.dataset_slices)
     selector = (spec.market or spec.contract or "").strip()
@@ -206,8 +232,16 @@ def _resolve_job_slices(spec: JobSpec, repo_root: Path) -> list[DatasetSliceSpec
                 f"SNAPSHOT_SHA256_MISMATCH:{snap.contract_id}:expected={snap.data_snapshot_sha256},got={actual}"
             )
 
+    if spec.split == "train" and snap.val_start:
+        base_dir = work_dir or Path(tempfile.mkdtemp(prefix="ql-fenced-"))
+        staged_path = _fence_train_parquet(
+            source_path, snap.val_start, base_dir / f"fenced_{snap.contract_id}"
+        )
+    else:
+        staged_path = source_path
+
     if snap.contract_id not in {s.dataset_id for s in slices}:
-        slices.append(DatasetSliceSpec(dataset_id=snap.contract_id, source_path=source_path))
+        slices.append(DatasetSliceSpec(dataset_id=snap.contract_id, source_path=staged_path))
     return slices
 
 
@@ -278,11 +312,11 @@ class LocalRunner:
 
     def run(self, spec: JobSpec) -> RunResult:
         t0 = time.monotonic()
-        resolved_slices = _resolve_job_slices(spec, self.repo_root)
         out_dir = Path(spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-local-{_sanitize_name(spec.job_id)}-") as tmp:
+            resolved_slices = _resolve_job_slices(spec, self.repo_root, work_dir=Path(tmp))
             slices_root = Path(tmp) / "slices"
             slices_root.mkdir(parents=True, exist_ok=True)
             t_data0 = time.monotonic()
@@ -546,14 +580,14 @@ class ColabRunner:
 
     def run(self, spec: JobSpec) -> RunResult:
         t0 = time.monotonic()
-        resolved_slices = _resolve_job_slices(spec, self.repo_root)
-        effective_spec = dataclasses.replace(spec, dataset_slices=resolved_slices)
-        out_dir = Path(effective_spec.output_dir).resolve()
+        out_dir = Path(spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
-        safe_job = _sanitize_name(effective_spec.job_id)
+        safe_job = _sanitize_name(spec.job_id)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-colab-{safe_job}-") as tmp_str:
             tmp = Path(tmp_str)
+            resolved_slices = _resolve_job_slices(spec, self.repo_root, work_dir=tmp)
+            effective_spec = dataclasses.replace(spec, dataset_slices=resolved_slices)
             if spec.session_pool:
                 pool_dir = self.repo_root / ".workspace" / "colab_pools"
                 pool_dir.mkdir(parents=True, exist_ok=True)

@@ -26,7 +26,7 @@
 
 ## JobSpec Usage (Snapshot-Resolved Slices)
 
-Specify either `"market": "<asset_class>/<frequency>"` (e.g., `"crypto_perps/4h"`) or `"contract": "<CONTRACT_ID>"` (e.g., `"CRYPTO_PERPS_1H_V2"`) with `"dataset_slices": []` instead of hand-coding raw Parquet file paths. `scripts/compute_runner.py` resolves the exploratory slice via `warden.snapshot.resolve_market_snapshot`, rejects holdout/private paths (`FORBIDDEN_SLICE_PATH`), and verifies the staged Parquet against the contract's `data_snapshot_sha256` fail-closed (`SNAPSHOT_SHA256_MISMATCH`) before staging.
+Specify either `"market": "<asset_class>/<frequency>"` (e.g., `"crypto_perps/4h"`) or `"contract": "<CONTRACT_ID>"` (e.g., `"CRYPTO_PERPS_1H_V2"`) with `"dataset_slices": []` instead of hand-coding raw Parquet file paths. `scripts/compute_runner.py` resolves the exploratory slice via `warden.snapshot.resolve_market_snapshot`, rejects holdout/private paths (`FORBIDDEN_SLICE_PATH`), verifies `data_snapshot_sha256` fail-closed (`SNAPSHOT_SHA256_MISMATCH`), and defaults to `"split": "train"` (`timestamp < val_start`) so Tier-1 sweeps never leak onto Tier-2's `val_start..val_end` window (pass `"split": "exploratory"` only when full exploratory bars are explicitly needed).
 
 ```json
 {

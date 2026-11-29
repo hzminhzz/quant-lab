@@ -517,6 +517,7 @@ class ExperimentRunner:
         *,
         allow_legacy_replay: bool = False,
         require_behaviour_evidence: bool | None = None,
+        auto_preflight: bool = False,
     ):
         self.repo_root = Path(repo_root)
         self.registry = registry or ResearchRegistry(self.repo_root / "registry" / "registry.db")
@@ -526,6 +527,7 @@ class ExperimentRunner:
             if require_behaviour_evidence is None
             else bool(require_behaviour_evidence)
         )
+        self.auto_preflight = bool(auto_preflight)
         self._stage0_vol_cache: dict[tuple[str, tuple[str, ...], int], float] = {}
 
     def resolve_contract(self, contract_id: str) -> EvaluationContract:
@@ -1337,14 +1339,39 @@ class ExperimentRunner:
             raise ValueError("Reviewed candidate changed during preparation")
         # Before the one-shot slot is reserved: evidence that this module trades at all.
         if self.require_behaviour_evidence:
-            behaviour = require_behaviour_receipt(
-                spec_path=Path(exp_yaml_path),
-                module_path=Path(self.repo_root) / module,
-                protocol=protocol,
-                family=family,
-                code_sha=prepared.code_sha,
-                params=params,
-            )
+            gate_kwargs = {
+                "spec_path": Path(exp_yaml_path),
+                "module_path": Path(self.repo_root) / module,
+                "protocol": protocol,
+                "family": family,
+                "code_sha": prepared.code_sha,
+                "params": params,
+            }
+            try:
+                behaviour = require_behaviour_receipt(**gate_kwargs)
+            except ValueError:
+                preflight_script = Path(self.repo_root) / "scripts" / "preflight_behaviour.py"
+                if protocol != "causal_rules" or not self.auto_preflight or not preflight_script.is_file():
+                    raise
+                import subprocess
+                import sys
+
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(preflight_script),
+                        str(exp_yaml_path),
+                        "--db",
+                        str(self.registry.db_path),
+                        "--write-receipt",
+                    ],
+                    cwd=self.repo_root,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                behaviour = require_behaviour_receipt(**gate_kwargs)
         else:
             behaviour = {"status": "waived", "reason": "runner constructed without admission evidence"}
         self._last_behaviour_gate = behaviour

@@ -123,9 +123,68 @@ def _synthetic_panel(contract: Any, sessions: int = SYNTHETIC_SESSIONS) -> tuple
     return frame, frame["timestamp"].to_list()
 
 
+def _synthetic_multi_asset_panel(
+    contract: Any, params: dict[str, Any]
+) -> tuple[pl.DataFrame, list]:
+    """Synthetic multi-asset panel on ``contract.bar_duration()`` with spikes and funding."""
+    import math
+
+    bar_delta = contract.bar_duration()
+    max_window = max(
+        [
+            int(params[k])
+            for k in ("lookback_bars", "volume_window_bars")
+            if isinstance(params.get(k), (int, float)) and int(params[k]) > 0
+        ],
+        default=60,
+    )
+    n_bars = min(max(120, max_window + 60), 800)
+    assets = (
+        ["ADAUSDT", "AVAXUSDT", "BNBUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT"]
+        if contract.asset_class == "crypto_perps"
+        else [f"ASSET_{i}" for i in range(6)]
+    )
+    t0 = datetime(2024, 1, 1, tzinfo=UTC)
+    rows: list[dict[str, Any]] = []
+    for j, asset in enumerate(assets):
+        price = 100.0 + 15.0 * j
+        for i in range(n_bars):
+            stamp = t0 + i * bar_delta
+            drift = 0.0015 * ((j - 2.5) / 2.5) + 0.002 * math.sin(i / 7.0 + j)
+            open_ = price
+            close = max(1.0, open_ * (1.0 + drift))
+            high = max(open_, close) * 1.005
+            low = min(open_, close) * 0.995
+            volume = 1000.0
+            # Periodic high-volume bar-close spikes so CLV/volume event rules fire cleanly.
+            if i >= 20 and i % 15 == 10 and j == 0:
+                low = open_ * 0.96
+                close = low + 0.01 * (high - low)
+                volume = 5000.0
+            row: dict[str, Any] = {
+                "timestamp": stamp,
+                "asset": asset,
+                "open": float(open_),
+                "high": float(high),
+                "low": float(low),
+                "close": float(close),
+                "volume": float(volume),
+            }
+            if contract.asset_class == "crypto_perps":
+                row["funding_rate"] = float(0.0005 * (j - 2.5) + 0.0001 * math.sin(i / 5.0))
+            rows.append(row)
+            price = close
+    frame = (
+        pl.DataFrame(rows)
+        .with_columns(pl.col("timestamp").cast(pl.Datetime("us", "UTC")))
+        .sort("timestamp", "asset")
+    )
+    return frame, sorted(frame["timestamp"].unique().to_list())
+
+
 def _positions_by_bar(engine_output: Any) -> list[float]:
     held = engine_output.positions
-    return [float(held[i][0]) for i in range(held.shape[0])]
+    return [float(sum(abs(float(w)) for w in held[i])) for i in range(held.shape[0])]
 
 
 def _trade_report(held: list[float], stamps: list[Any]) -> dict[str, Any]:
@@ -143,13 +202,15 @@ def _trade_report(held: list[float], stamps: list[Any]) -> dict[str, Any]:
 
 def _run(contract: Any, module: Any, params: dict, frame: pl.DataFrame, stamps: list[Any]) -> Any:
     from warden.engine_sim import run_engine_strategy
+    from warden.protocols import resolve_protocol_target
 
-    strategy = module.configure_strategy(contract, params)
+    strategy = resolve_protocol_target(module).configure_strategy(contract, params)
+    assets = sorted(str(a) for a in frame["asset"].unique().to_list())
     return run_engine_strategy(
         frame,
         strategy,
         stamps,
-        ["ES"],
+        assets,
         contract,
         slice(0, len(stamps)),
         cost_multiplier=1.0,
@@ -162,20 +223,35 @@ def _run(contract: Any, module: Any, params: dict, frame: pl.DataFrame, stamps: 
 
 def check_synthetic_clock(contract: Any, module: Any, params: dict) -> dict[str, Any]:
     """A breakout day on the shipped 24-hour shape must produce at least one position."""
-    frame, stamps = _synthetic_panel(contract)
+    is_es_1m = contract.asset_class == "indices" and contract.frequency == "1m"
+    if is_es_1m:
+        frame, stamps = _synthetic_panel(contract)
+    else:
+        frame, stamps = _synthetic_multi_asset_panel(contract, params)
     held = _positions_by_bar(_run(contract, module, params, frame, stamps))
     report = _trade_report(held, stamps)
-    # Flat inside the session: the last held bar must not be the last bar of the panel, which would
-    # mean the position survived the close.
-    last_held = max((i for i, weight in enumerate(held) if abs(weight) > 1e-9), default=None)
-    report["flat_after_session"] = last_held is not None and last_held < len(held) - 1
-    report["ok"] = report["bars_holding"] > 0 and report["flat_after_session"]
-    report["detail"] = (
-        "no position on a breakout day built to trade — session accounting, warmup or the entry gate "
-        "is wrong on a 24-hour grid"
-        if report["bars_holding"] == 0
-        else ("position still open at the end of the panel" if not report["flat_after_session"] else "")
-    )
+    if is_es_1m:
+        # Flat inside the session: the last held bar must not be the last bar of the panel, which would
+        # mean the position survived the close.
+        last_held = max((i for i, weight in enumerate(held) if abs(weight) > 1e-9), default=None)
+        report["flat_after_session"] = last_held is not None and last_held < len(held) - 1
+        report["session_flatten_applicable"] = True
+        report["ok"] = report["bars_holding"] > 0 and report["flat_after_session"]
+        report["detail"] = (
+            "no position on a breakout day built to trade — session accounting, warmup or the entry gate "
+            "is wrong on a 24-hour grid"
+            if report["bars_holding"] == 0
+            else ("position still open at the end of the panel" if not report["flat_after_session"] else "")
+        )
+    else:
+        report["flat_after_session"] = True
+        report["session_flatten_applicable"] = False
+        report["ok"] = report["bars_holding"] > 0
+        report["detail"] = (
+            "no position on synthetic multi-asset panel — warmup, signal, or sizing gate produced zero trades"
+            if report["bars_holding"] == 0
+            else ""
+        )
     return report
 
 

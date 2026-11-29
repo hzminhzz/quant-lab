@@ -137,11 +137,16 @@ def build_candidate(root: Path, destination: Path, *, ledger_min: int, ledger_ma
         raise ValueError("candidate destination must be independent of source and sealed data")
     if not 1 <= ledger_min <= ledger_max:
         raise ValueError("invalid ledger compatibility range")
-    if allow_unverified_behaviour:
-        # A recorded bypass, never a silent one: the manifest says so for the life of the release.
+    # A release is the codebase, not a strategy candidate: the admission gate lives at
+    # `warden screen`, where a module can actually be named. A receipt supplied here is validated and
+    # recorded, but never required — requiring it made every infrastructure release depend on some
+    # unrelated strategy's evidence.
+    if behaviour_receipt is not None:
+        behaviour = _validate_behaviour_receipt(root, behaviour_receipt)
+    elif allow_unverified_behaviour:
         behaviour = {"status": "unverified_override", "source": "preflight_behaviour/v1"}
     else:
-        behaviour = _validate_behaviour_receipt(root, behaviour_receipt)
+        behaviour = {"status": "not_required", "source": "admission-gate"}
     names = _source_paths(root)
     inventory = _inventory(root, names)
     head = _git(root, "rev-parse", "HEAD").decode().strip()

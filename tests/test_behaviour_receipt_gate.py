@@ -1,7 +1,9 @@
-"""The build refuses a candidate whose behaviour was never executed against its own bytes.
+"""The release manifest records behavioural evidence when one is supplied, and re-verifies it.
 
-Four acceptance cases, all of them cheap because the gate is a pure function over (source root, receipt):
-no receipt, a receipt for different module bytes, a matching receipt, and the recorded override.
+Admission is where the evidence is *required* (`warden.behaviour_gate`, tested in
+test_behaviour_gate.py); this file covers the release-side validator, which must still refuse a receipt
+for other module bytes so a manifest can never claim evidence it does not have. The build itself no
+longer demands one: a release is the codebase, not a strategy candidate.
 """
 
 from __future__ import annotations

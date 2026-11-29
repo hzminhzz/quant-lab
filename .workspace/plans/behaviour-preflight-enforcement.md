@@ -1,8 +1,8 @@
-# Making the behavioural preflight unskippable
+# Making the behavioural preflight load-bearing
 
-Status: **in force.** Release `d2856baf121e4ed112e9be039c0383cd1a784b2b6ea14c4ff90b1b9fc44272b9`
-(commit `c2f79ed`) is ACTIVE, `verification_id 1ea3ea837303e377c61adb2bf895f8528eaf5adb47312363c096ff3c881bf8f3`,
-1520 tests / 0 failures / witness 2/2, ledger preserved across all 37 tables at schema 10.
+Status: **enforced at admission** (`ExperimentRunner.run_stage1_screen`), pending this release. The
+release-seam version (release `d2856baf`) is superseded: it made every infrastructure release depend on an
+unrelated strategy's evidence, while leaving admission ungated.
 
 ## The gap
 
@@ -21,67 +21,28 @@ Measured 2026-11-29: 64 specs sit in `experiments/active/`, and 55 of them have 
 already scored, and it would be wrong on the merits — the synthetic arm assumes a single-asset cash-session
 instrument, so it would false-red every 24/7 crypto candidate and every cross-sectional one.
 
-## The change
+## The change, as enforced now
 
-Enforce at the seam where a candidate is created, not in the test suite:
+`src/warden/behaviour_gate.py::require_behaviour_receipt` is called by
+`ExperimentRunner.run_stage1_screen` **immediately before `reserve_screen`** — the point of no return for
+the one-shot slot — so no caller can reach it: CLI, `advance --pending`, or the scheduler.
 
-- `src/warden_ops/release.py::build_candidate` refuses when the candidate's module has no recorded
-  behavioural pass for its exact source digest. The receipt is the script's JSON report, keyed by the
-  module's sha256 and the contract id, appended to the release manifest.
-- `src/warden_ops/appliance.py` carries it through install/verify like the suite result.
-- Failure mode is fail-closed: a missing receipt is a refusal, never a warning.
+- `causal_rules` candidates need a sibling `<spec>.behaviour.json` whose recorded module digest equals
+  the module being screened. Missing, stale, failed or single-arm receipts are refused by name.
+- `causal_model` candidates are recorded `not_applicable` against their protocol. The SKILL.md fixture
+  cannot exercise a `pipeline`/`build_estimator` strategy, so the gate names that gap instead of
+  pretending. Closing it needs a model arm: a multi-asset panel through `run_engine_simulation`.
+- `ExperimentRunner.DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE` is `True`; `tests/conftest.py` flips it once for
+  the synthetic suite, and the gate's own tests re-enable it.
 
-Protected: `src/warden_ops/` is inside the manifest, so this needs a release, a fresh signed manifest and
-a rollback test. Treat it exactly like any other trust-root change — one ticket, not a drive-by.
+`build_candidate` no longer requires a receipt. A release is the codebase, not a strategy candidate;
+requiring evidence there made an infrastructure release depend on an unrelated module and still left
+admission ungated. It now records `not_required` (or `verified`, if one is supplied).
 
-## Acceptance test for that change
+## Still open
 
-1. With no receipt: `build_candidate` refuses, naming the missing behavioural pass.
-2. With a receipt whose module digest differs from the candidate's: refuses.
-3. With a matching receipt: builds.
-4. Re-run the three historical fixtures — `dca9d9f` and `e6492bf` must produce a red receipt, `4306974` a
-   green one — and confirm the build refuses for the first two.
+1. **Model arm.** Until it exists, cross-sectional and ML candidates pass admission with a recorded
+   `not_applicable`. That is the one class the gate does not cover.
+2. **Receipt placement.** `experiments/active/` specs are tracked, so their receipts must be committed
+   beside them; a `.workspace/hypotheses/` spec keeps its receipt untracked, which is how R03 works.
 
-## What landed
-
-- `build_candidate` takes `behaviour_receipt` and refuses without it, naming the command that produces
-  one. `_validate_behaviour_receipt` binds the receipt to the module's **recomputed** digest, so a
-  receipt for an earlier revision of the same path is refused — the ordinary way this gate would be
-  bypassed by accident.
-- The receipt is embedded in the candidate manifest as a `behaviour` block and is therefore part of
-  `release_id`: the release identity changes when the evidence changes. `verify_candidate` re-validates
-  the block, and still accepts older candidates that have none.
-- `allow_unverified_behaviour=True` is the only bypass, and it records `status: unverified_override` in
-  the manifest for the life of the release. Bootstrap and the mechanism tests use it explicitly.
-- `tests/test_behaviour_receipt_gate.py` covers the four acceptance cases. The three historical
-  fixtures are unchanged: `dca9d9f` and `e6492bf` produce red receipts, `4306974` a green one.
-
-## Release ordering — this change cannot be bootstrapped by itself
-
-`verify_candidate` is the only strict validator of the candidate manifest, and the **installed** appliance
-carries its own copy at `quant-lab-appliance/current/src/warden_ops/release.py`, which still demands an
-exact key set. A candidate built by the *new* builder always carries a `behaviour` block, so the *old*
-verifier refuses it with `unsupported candidate contract` — a message that says nothing about the cause.
-
-Consequence: the first release containing this change must be built with the **appliance's** own
-`build_candidate` (old, key-set-strict), against the new source tree. Only after that release is ACTIVE
-does the new builder exist on the path the recipe tells you to use. Building the upgrade with the new
-builder produces a candidate the current appliance cannot install.
-
-`appliance.py` itself does not compare key sets — it reads `source`, `dependency_lock_sha256` and the
-ledger range — so nothing else in the appliance needs to change with this.
-
-## Proved against the running appliance
-
-Four builds through the ACTIVE runtime (`current/src`), not the worktree:
-
-| Case | Result |
-|---|---|
-| no receipt | REFUSED — `candidate build requires a behavioural preflight receipt (uv run … preflight_behaviour.py …)` |
-| receipt with a stale digest | REFUSED — `behavioural receipt is for different module bytes (000000000000 != bf8a6339eade)` |
-| `allow_unverified_behaviour=True` | BUILT — manifest records `behaviour=unverified_override` |
-| live receipt for the current module | BUILT — manifest records `behaviour=verified` |
-
-The receipt used was produced by `preflight_behaviour.py` on the shipped R03 module and reports
-`synthetic_clock` 329 held bars / 1 entry and `real_train` 20 entries over 2,753 held bars on
-2022-10..12 bars.

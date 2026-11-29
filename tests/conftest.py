@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import os
 
+# The synthetic suite spins ledgers from fixture specs that carry no behavioural receipt. Admission
+# evidence is required in production (`ExperimentRunner.DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE`), and the
+# gate's own tests re-enable it explicitly; everything else here is a fixture spin, not a research read.
+from warden.runner import ExperimentRunner as _ExperimentRunner
+
+_ExperimentRunner.DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE = False
+
 # Avoid 8x8 thread oversubscription when running under pytest-xdist workers.
 os.environ.setdefault("POLARS_MAX_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "1")

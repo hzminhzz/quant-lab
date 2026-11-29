@@ -25,6 +25,11 @@ Two checks, both module-agnostic, both able to fail:
 Neither check reads a return.  It counts fills and positions, and it never looks at the validation or
 holdout window.
 
+The report is the admission gate's input: `run_stage1_screen` refuses a `causal_rules` candidate whose
+spec has no sibling `<spec>.behaviour.json`, and refuses one whose recorded module digest differs from
+the module it is about to screen. Write the receipt beside the spec (drop the trailing sentinel line) —
+for a spec under `experiments/active/` that means committing it with the spec.
+
 Proven red, not assumed: on this repository's own history the synthetic arm returns zero positions for
 ``dca9d9f`` (entry weight 1.0 and a calendar-day session) and for ``e6492bf`` (the sizing fix, still
 calendar-day), and 329 held bars with one entry for ``4306974`` (the session fix).  A behavioural check

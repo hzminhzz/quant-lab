@@ -16,7 +16,8 @@ ALLOWED = frozenset({
     # ``data build`` publishes a new dataset + provenance manifest under the protected
     # inventory; it is agent-facing and file-write-once, never a human-only signing gate.
     # ``data fence`` is a read-only audit of the exploratory store (#106).
-    "data", "data build", "data fence",
+    # ``data catalog`` is a read-only MarketSnapshot lookup/listing.
+    "data", "data build", "data catalog", "data fence",
     # ``data compile`` turns a ``compile_required`` requirement into a write-once *sandbox*
     # artifact under ``contracts/sandbox/`` (#117).  Agent-facing on purpose: it injects the
     # signed policy, refuses an override, keeps the worktree gate in front and cannot reach

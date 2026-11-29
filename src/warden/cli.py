@@ -1002,6 +1002,54 @@ def cmd_data_compile(args: argparse.Namespace, runner: Any) -> int:
     return 0
 
 
+def cmd_data_catalog(args: argparse.Namespace, runner: Any) -> int:
+    """``warden data catalog``: read-only open MarketSnapshot listing or resolution."""
+    from warden.contract_source import ContractSourceError
+    from warden.lifecycle import ContractLifecycleBlocked
+    from warden.snapshot import (
+        MarketSnapshotError,
+        list_market_snapshots,
+        resolve_market_snapshot,
+    )
+
+    repo_root = Path(runner.repo_root)
+    selector = getattr(args, "resolve", None)
+    if selector:
+        try:
+            snap = resolve_market_snapshot(selector, repo_root=repo_root)
+        except (MarketSnapshotError, ContractLifecycleBlocked, ContractSourceError) as exc:
+            if args.json:
+                print(json.dumps(envelope(False, {"error": str(exc), "selector": selector}, "warden.data-catalog", "deny")))
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 2
+        payload = snap.to_dict()
+        if args.json:
+            print(json.dumps(envelope(True, payload, "warden.data-catalog", "allow")))
+        else:
+            status = "ready" if snap.exploratory_exists else "missing_local_file"
+            print(
+                f"{snap.market} -> {snap.contract_id} | {snap.exploratory_data_path} "
+                f"| sha256={snap.data_snapshot_sha256[:12]} | {status}"
+            )
+        return 0
+
+    items = list_market_snapshots(
+        repo_root,
+        open_only=True,
+        asset_class=getattr(args, "asset_class", None),
+        frequency=getattr(args, "frequency", None),
+        include_auto=bool(getattr(args, "include_auto", False)),
+    )
+    payload = {"count": len(items), "snapshots": [s.to_dict() for s in items]}
+    if args.json:
+        print(json.dumps(envelope(True, payload, "warden.data-catalog", "allow")))
+    else:
+        for s in items:
+            status = "ready" if s.exploratory_exists else "missing"
+            print(f"{s.market:18s} {s.contract_id:28s} {s.exploratory_data_path} [{status}]")
+    return 0
+
+
 def cmd_promote_contract(args: argparse.Namespace, runner: Any) -> int:
     """``warden promote-contract``: a compiled sandbox artifact -> production candidate (#118).
 
@@ -1260,6 +1308,13 @@ def build_parser() -> argparse.ArgumentParser:
     # only reused when the caller asks for it (review A5); the drop set is reported either way.
     data_compile.add_argument("--allow-superset", action="store_true")
     data_compile.add_argument("--json", action="store_true")
+    data_catalog = data_actions.add_parser("catalog")
+    data_catalog.add_argument("--open", action="store_true")
+    data_catalog.add_argument("--asset-class", default=None)
+    data_catalog.add_argument("--frequency", default=None)
+    data_catalog.add_argument("--include-auto", action="store_true")
+    data_catalog.add_argument("--resolve", default=None, metavar="MARKET|CONTRACT_ID")
+    data_catalog.add_argument("--json", action="store_true")
     # ``warden promote-contract`` -- the human-only step that turns a compiled sandbox
     # artifact into a production candidate (#118).  It is on ``policy.APPROVAL``: the flag
     # states intent and the token is what the human types.  Never signs, never attests.
@@ -1375,7 +1430,8 @@ def main(argv: list[str] | None = None) -> int:
                 code = appliance_main(["--help"] if args.appliance_help else args.arguments)
             elif args.subcommand == "data":
                 data_actions = {"build": cmd_data_build, "seal-holdout": cmd_data_seal_holdout,
-                                "fence": cmd_data_fence, "compile": cmd_data_compile}
+                                "fence": cmd_data_fence, "compile": cmd_data_compile,
+                                "catalog": cmd_data_catalog}
                 code = data_actions[args.action](args, runner)
             else:
                 code = cmds[args.subcommand](args, runner)

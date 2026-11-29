@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import compute_runner as cr
@@ -229,3 +231,118 @@ def test_cli_defaults_to_colab_backend(tmp_path: Path) -> None:
     assert rc == 0
     assert mock_run.called
     assert mock_run.call_args.args[0].high_mem is True
+
+
+def _write_snapshot_repo(tmp_path: Path, parquet_bytes: bytes = b"PAR1snapshot-test") -> str:
+    data_dir = tmp_path / "data" / "exploratory"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    parquet_path = data_dir / "crypto_perps_4h.parquet"
+    parquet_path.write_bytes(parquet_bytes)
+    sha = hashlib.sha256(parquet_bytes).hexdigest()
+
+    contracts_dir = tmp_path / "contracts"
+    contracts_dir.mkdir(parents=True, exist_ok=True)
+    contract_doc = {
+        "contract_id": "CRYPTO_PERPS_4H_V1",
+        "asset_class": "crypto_perps",
+        "frequency": "4h",
+        "bars_per_year": 2190,
+        "exploratory_data_path": "data/exploratory/crypto_perps_4h.parquet",
+        "holdout_data_path": "data/holdout/crypto_perps_4h.parquet",
+        "train_start": "2024-01-01T00:00:00Z",
+        "val_start": "2025-01-01T00:00:00Z",
+        "val_end": "2025-07-01T00:00:00Z",
+        "holdout_start": "2025-07-01T00:00:00Z",
+        "holdout_end": "2026-10-25T00:00:00Z",
+        "n_folds": 4,
+        "label_horizon_bars": 2,
+        "embargo_bars": 1,
+        "execution_delay_bars": 1,
+        "execution_mode": "NEXT_BAR",
+        "taker_fee_bps": 4.0,
+        "slippage_bps": 2.0,
+        "funding_bps_per_8h": 1.0,
+        "min_expected_move_to_cost_ratio": 2.5,
+        "data_snapshot_sha256": sha,
+        "data_provenance": "verified_market",
+    }
+    (contracts_dir / "crypto_perps_4h_v1.yaml").write_text(
+        yaml.safe_dump(contract_doc, sort_keys=False),
+        encoding="utf-8",
+    )
+    return sha
+
+
+def test_local_runner_resolves_market_and_contract_snapshots(tmp_path: Path) -> None:
+    _write_snapshot_repo(tmp_path, b"PAR1snapshot-test-ok")
+    script = tmp_path / "job.py"
+    script.write_text(
+        "import json, os\n"
+        "from pathlib import Path\n"
+        "p = Path(os.environ['QUANT_SLICE_DIR']) / 'CRYPTO_PERPS_4H_V1' / 'crypto_perps_4h.parquet'\n"
+        "odir = Path(os.environ['QUANT_OUTPUT_DIR'])\n"
+        "(odir / 'out.json').write_text(json.dumps({'bytes': len(p.read_bytes())}))\n",
+        encoding="utf-8",
+    )
+
+    out_market = tmp_path / "out_market"
+    spec_market = cr.JobSpec.from_dict(
+        {
+            "job_id": "snap-market",
+            "command": [sys.executable, str(script)],
+            "code_paths": [],
+            "dataset_slices": [],
+            "market": "crypto_perps/4h",
+            "output_dir": str(out_market),
+        }
+    )
+    res_market = cr.LocalRunner(repo_root=tmp_path).run(spec_market)
+    assert res_market.exit_code == 0
+    assert json.loads((out_market / "out.json").read_text()) == {"bytes": len(b"PAR1snapshot-test-ok")}
+    assert "CRYPTO_PERPS_4H_V1" in res_market.slice_digests
+
+    out_contract = tmp_path / "out_contract"
+    spec_contract = cr.JobSpec.from_dict(
+        {
+            "job_id": "snap-contract",
+            "command": [sys.executable, str(script)],
+            "code_paths": [],
+            "dataset_slices": [],
+            "contract": "CRYPTO_PERPS_4H_V1",
+            "output_dir": str(out_contract),
+        }
+    )
+    res_contract = cr.LocalRunner(repo_root=tmp_path).run(spec_contract)
+    assert res_contract.exit_code == 0
+    assert json.loads((out_contract / "out.json").read_text()) == {"bytes": len(b"PAR1snapshot-test-ok")}
+
+
+def test_local_runner_rejects_tampered_snapshot_and_conflicting_jobspec(tmp_path: Path) -> None:
+    _write_snapshot_repo(tmp_path, b"PAR1valid-bytes")
+    (tmp_path / "data" / "exploratory" / "crypto_perps_4h.parquet").write_bytes(b"PAR1tampered-bytes")
+
+    spec = cr.JobSpec.from_dict(
+        {
+            "job_id": "snap-tampered",
+            "command": [sys.executable, "-c", "print(1)"],
+            "code_paths": [],
+            "dataset_slices": [],
+            "market": "crypto_perps/4h",
+            "output_dir": str(tmp_path / "out"),
+        }
+    )
+    with pytest.raises(ValueError, match="SNAPSHOT_SHA256_MISMATCH"):
+        cr.LocalRunner(repo_root=tmp_path).run(spec)
+
+    with pytest.raises(ValueError, match="JOBSPEC_CONFLICT"):
+        cr.JobSpec.from_dict(
+            {
+                "job_id": "snap-conflict",
+                "command": [sys.executable, "-c", "print(1)"],
+                "code_paths": [],
+                "dataset_slices": [],
+                "market": "crypto_perps/4h",
+                "contract": "CRYPTO_PERPS_4H_V1",
+                "output_dir": str(tmp_path / "out_conflict"),
+            }
+        )

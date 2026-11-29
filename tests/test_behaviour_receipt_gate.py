@@ -78,6 +78,8 @@ def test_the_manifest_block_re_verifies_and_the_override_is_visible(tmp_path) ->
     _validate_behaviour_block(_validate_behaviour_receipt(root, _receipt(_sha(root))))
     # An override is legal but explicit, so it can never be mistaken for a verified release.
     _validate_behaviour_block({"status": "unverified_override", "source": "preflight_behaviour/v1"})
+    # So is no evidence at all: admission owns that requirement, and a release must stay verifiable.
+    _validate_behaviour_block({"status": "not_required", "source": "admission-gate"})
     with pytest.raises(ValueError, match="invalid behaviour status"):
         _validate_behaviour_block({"status": "assumed", "source": "preflight_behaviour/v1"})
     with pytest.raises(ValueError, match="does not record every required check"):

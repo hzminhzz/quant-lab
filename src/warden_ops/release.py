@@ -215,13 +215,21 @@ def verify_materialization(candidate: Path, root: Path) -> dict:
 
 def _validate_behaviour_block(block: dict) -> None:
     """Refuse a malformed behaviour block: it is part of the release identity, so it must re-verify."""
-    if not isinstance(block, dict) or block.get("source") != "preflight_behaviour/v1":
+    # Two sources are legal: the preflight itself, and the admission seam that says no evidence was
+    # required here. Anything else is an unknown claim.
+    if not isinstance(block, dict) or block.get("source") not in {
+        "preflight_behaviour/v1", "admission-gate"
+    }:
         raise ValueError("invalid behaviour block")
     status = block.get("status")
-    if status == "unverified_override":
+    # `not_required` is the normal case now that evidence belongs to admission, not to the release.
+    # Without it, any release built without a receipt would produce a manifest it cannot itself verify.
+    if status in {"unverified_override", "not_required"}:
         return
     if status != "verified":
         raise ValueError("invalid behaviour status")
+    if block.get("source") != "preflight_behaviour/v1":
+        raise ValueError("verified behaviour must come from the preflight report")
     if not isinstance(block.get("module"), str) or not block["module"].endswith(".py"):
         raise ValueError("invalid behaviour module")
     digest_value = block.get("module_sha256")

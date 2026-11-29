@@ -35,10 +35,22 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def params_digest(params: dict[str, Any] | None) -> str:
+    """Canonical SHA-256 of candidate parameters so parameter edits invalidate stale receipts."""
+    canonical = json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def require_behaviour_receipt(
-    *, spec_path: Path, module_path: Path, protocol: str, family: str
+    *,
+    spec_path: Path,
+    module_path: Path,
+    protocol: str,
+    family: str,
+    code_sha: str | None = None,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Refuse a rules candidate without a passing behavioural report for its exact module bytes."""
+    """Refuse a rules candidate without a passing behavioural report for its exact closure and params."""
     if protocol != "causal_rules":
         return {"status": "not_applicable", "protocol": protocol, "family": family}
 
@@ -47,7 +59,7 @@ def require_behaviour_receipt(
         raise ValueError(
             "rules candidate has no behavioural preflight receipt at "
             f"{path}; run `uv run --frozen python scripts/preflight_behaviour.py {spec_path} "
-            "--json > " + str(path) + "` (drop the trailing sentinel line) before screening"
+            "--write-receipt` before screening"
         )
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
@@ -75,10 +87,30 @@ def require_behaviour_receipt(
             f"({str(report.get('strategy_source_sha256'))[:12]} != {actual[:12]}); re-run the preflight "
             "against the module you are screening"
         )
-    return {
+    if code_sha is not None and report.get("strategy_code_sha256") != code_sha:
+        raise ValueError(
+            "behavioural receipt code_closure mismatch "
+            f"({str(report.get('strategy_code_sha256'))[:12]} != {code_sha[:12]}); re-run the preflight "
+            "after editing helper/dependency modules"
+        )
+    expected_params_sha = params_digest(params) if params is not None else None
+    if expected_params_sha is not None and report.get("params_sha256") != expected_params_sha:
+        raise ValueError(
+            "behavioural receipt params mismatch "
+            f"({str(report.get('params_sha256'))[:12]} != {expected_params_sha[:12]}); re-run the preflight "
+            "for the active spec parameters"
+        )
+    out: dict[str, Any] = {
         "status": "verified",
         "source": "preflight_behaviour/v1",
         "receipt": str(path),
         "module_sha256": actual,
         "checks": list(REQUIRED_CHECKS),
     }
+    if code_sha is not None:
+        out["code_sha256"] = code_sha
+    if expected_params_sha is not None:
+        out["params_sha256"] = expected_params_sha
+    if isinstance(report.get("slice_sha256"), str) and report["slice_sha256"]:
+        out["slice_sha256"] = report["slice_sha256"]
+    return out

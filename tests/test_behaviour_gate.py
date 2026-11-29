@@ -119,3 +119,51 @@ def test_only_a_caller_can_waive_the_gate(repo: Path) -> None:
     # default: an explicit True must win, and False must be honoured, whatever the class default is.
     assert ExperimentRunner(repo_root=repo, require_behaviour_evidence=True).require_behaviour_evidence is True
     assert ExperimentRunner(repo_root=repo, require_behaviour_evidence=False).require_behaviour_evidence is False
+
+
+def test_code_closure_and_params_mismatch_are_refused_and_slice_sha_propagates(repo: Path) -> None:
+    from warden.behaviour_gate import params_digest
+
+    spec = _spec(repo)
+    params = {"threshold": 1.5}
+    code_sha = "a" * 64
+    slice_sha = "b" * 64
+    report = {
+        **_report(repo),
+        "strategy_code_sha256": code_sha,
+        "params_sha256": params_digest(params),
+        "slice_sha256": slice_sha,
+    }
+    _write(spec, report)
+
+    gate = require_behaviour_receipt(
+        spec_path=spec,
+        module_path=repo / MODULE_REL,
+        protocol="causal_rules",
+        family="rules_ts",
+        code_sha=code_sha,
+        params=params,
+    )
+    assert gate["code_sha256"] == code_sha
+    assert gate["params_sha256"] == params_digest(params)
+    assert gate["slice_sha256"] == slice_sha
+
+    with pytest.raises(ValueError, match="code_closure mismatch"):
+        require_behaviour_receipt(
+            spec_path=spec,
+            module_path=repo / MODULE_REL,
+            protocol="causal_rules",
+            family="rules_ts",
+            code_sha="c" * 64,
+            params=params,
+        )
+
+    with pytest.raises(ValueError, match="params mismatch"):
+        require_behaviour_receipt(
+            spec_path=spec,
+            module_path=repo / MODULE_REL,
+            protocol="causal_rules",
+            family="rules_ts",
+            code_sha=code_sha,
+            params={"threshold": 2.0},
+        )

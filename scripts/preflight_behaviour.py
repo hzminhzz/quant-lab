@@ -218,8 +218,13 @@ def check_real_train(contract: Any, module: Any, params: dict, max_bars: int) ->
 
 
 def preflight(
-    spec_path: Path, db_path: Path = DEFAULT_DB, real_bars: int = DEFAULT_REAL_BARS
+    spec_path: Path,
+    db_path: Path = DEFAULT_DB,
+    real_bars: int = DEFAULT_REAL_BARS,
+    slice_sha256: str | None = None,
 ) -> dict[str, Any]:
+    from warden.behaviour_gate import params_digest
+    from warden.codeid import code_closure
     from warden.registry import normalise_module
     from warden.runner import ExperimentRunner
     from warden.schemas import load_experiment_spec
@@ -247,6 +252,7 @@ def preflight(
     module_path = (root / normalise_module(spec.strategy_module)).resolve()
     if not module_path.is_relative_to(root / "strategies"):
         raise ValueError("strategy_module must resolve to a Python source under strategies/")
+    rel_module = str(module_path.relative_to(root))
     module = load_module_from_path(module_path)
     params = dict(spec.parameters or {})
 
@@ -254,12 +260,15 @@ def preflight(
         "kind": "BEHAVIOURAL",
         "contract_id": contract.contract_id,
         "hypothesis_id": spec.hypothesis_id,
-        "strategy_module": str(module_path.relative_to(root)),
-        # The binding `build_candidate` recomputes: a receipt for other bytes of the same path is
-        # refused, which is the ordinary way this gate would be bypassed by accident.
+        "strategy_module": rel_module,
+        # Bind to the module bytes, full code closure, and spec parameters.
         "strategy_source_sha256": hashlib.sha256(module_path.read_bytes()).hexdigest(),
+        "strategy_code_sha256": code_closure(root, rel_module)[0],
+        "params_sha256": params_digest(params),
         "checks": {},
     }
+    if slice_sha256:
+        report["slice_sha256"] = slice_sha256
     report["checks"]["synthetic_clock"] = check_synthetic_clock(contract, module, params)
     report["checks"]["real_train"] = check_real_train(contract, module, params, real_bars)
     report["ok"] = all(check["ok"] for check in report["checks"].values())
@@ -267,19 +276,27 @@ def preflight(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from warden.behaviour_gate import receipt_path_for
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", type=Path)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--bars", type=int, default=DEFAULT_REAL_BARS)
+    parser.add_argument("--slice-sha256", default=None, help="Optional DatasetSlice SHA-256 digest")
+    parser.add_argument("--write-receipt", action="store_true", help="Write pure JSON to <spec>.behaviour.json")
+    parser.add_argument("--output", type=Path, default=None, help="Write pure JSON report to path")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
-        report = preflight(args.spec, args.db, args.bars)
+        report = preflight(args.spec, args.db, args.bars, slice_sha256=args.slice_sha256)
     except Exception as exc:  # noqa: BLE001 - a preflight that cannot resolve has failed, not crashed
         payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         print(json.dumps(payload) if args.json else f"FAILED: {payload['error']}")
         print(SENTINEL_FAILED)
         return 3
+    if args.write_receipt or args.output is not None:
+        dest = args.output if args.output is not None else receipt_path_for(args.spec)
+        dest.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(report, indent=2))
     else:

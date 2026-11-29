@@ -86,3 +86,29 @@ def test_the_shipped_module_passes_the_synthetic_clock() -> None:
     assert report["ok"] is True, report["detail"]
     assert report["entries"] >= 1
     assert report["max_gross"] <= 1.0
+
+
+def test_main_write_receipt_writes_pure_json_with_slice_sha(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    spec = tmp_path / "hyp_test.yaml"
+    spec.write_text("hypothesis_id: HYP-TEST\n", encoding="utf-8")
+    fake_report = {
+        "kind": "BEHAVIOURAL",
+        "contract_id": "SANDBOX",
+        "hypothesis_id": "HYP-TEST",
+        "strategy_module": "strategies/candidates/r03_es_noise_area.py",
+        "strategy_source_sha256": "1" * 64,
+        "strategy_code_sha256": "2" * 64,
+        "params_sha256": "3" * 64,
+        "slice_sha256": "4" * 64,
+        "checks": {"synthetic_clock": {"ok": True}, "real_train": {"ok": True}},
+        "ok": True,
+    }
+    monkeypatch.setattr(PREFLIGHT, "preflight", lambda *a, **kw: fake_report)
+    rc = PREFLIGHT.main([str(spec), "--write-receipt", "--slice-sha256", "4" * 64])
+    assert rc == 0
+    receipt = spec.with_name("hyp_test.behaviour.json")
+    assert receipt.is_file()
+    parsed = json.loads(receipt.read_text(encoding="utf-8"))
+    assert parsed == fake_report

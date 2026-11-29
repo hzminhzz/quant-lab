@@ -1342,6 +1342,8 @@ class ExperimentRunner:
                 module_path=Path(self.repo_root) / module,
                 protocol=protocol,
                 family=family,
+                code_sha=prepared.code_sha,
+                params=params,
             )
         else:
             behaviour = {"status": "waived", "reason": "runner constructed without admission evidence"}

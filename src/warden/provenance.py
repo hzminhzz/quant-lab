@@ -196,7 +196,9 @@ def resolve_dataset(contract: EvaluationContract, repo_root: Path = Path("."), r
             "archived contract"
         )
     rel = getattr(contract, f"{role}_data_path")
-    manifest = manifest_path_for(contract.contract_id, repo_root)
+    dataset_key = getattr(contract.governance, "dataset_id", "") or contract.contract_id
+    manifest = manifest_path_for(dataset_key, repo_root)
+    expected_manifest_sha = getattr(contract.governance, "dataset_manifest_sha256", "")
     record: dict | None = None
     if role == "holdout":
         if is_sandbox_contract(repo_root, contract.contract_id):
@@ -217,6 +219,9 @@ def resolve_dataset(contract: EvaluationContract, repo_root: Path = Path("."), r
         if not manifest.is_file():
             return _ineligible(contract.contract_id, role, rel,
                                f"missing dataset manifest '{manifest.relative_to(repo_root)}'")
+        if expected_manifest_sha and file_sha256(manifest) != expected_manifest_sha:
+            return _ineligible(contract.contract_id, role, rel,
+                               "dataset manifest digest differs from contract dataset_manifest_sha256")
         record = json.loads(manifest.read_text(encoding="utf-8"))
         pinned_path, pinned_sha = record.get("holdout_path"), record.get("holdout_sha256")
         if not isinstance(pinned_path, str) or not pinned_path.strip():
@@ -236,6 +241,8 @@ def resolve_dataset(contract: EvaluationContract, repo_root: Path = Path("."), r
     reason, provenance, source = "", "unknown", ""
     if record is None and not manifest.is_file():
         reason = f"missing dataset manifest '{manifest.relative_to(repo_root)}'"
+    elif record is None and expected_manifest_sha and file_sha256(manifest) != expected_manifest_sha:
+        reason = "dataset manifest digest differs from contract dataset_manifest_sha256"
     else:
         record = record if record is not None else json.loads(manifest.read_text(encoding="utf-8"))
         provenance, source = str(record.get("provenance", "unknown")), str(record.get("source", ""))

@@ -342,7 +342,7 @@ def test_schema_v10_to_v11_migration_and_v1_policy_group_resolution(tmp_path: Pa
     assert report["all_existing_tables_unchanged"] is True
     assert report["idempotent"] is True
     assert report["source_schema"] == 10
-    assert report["target_schema"] == SCHEMA_VERSION == 11
+    assert report["target_schema"] == SCHEMA_VERSION
     assert "selection_group_keff" in report["new_tables"]
     assert "tier1_sweeps" in report["new_tables"]
     assert "correlated_lineage_links" in report["new_tables"]

@@ -13,6 +13,7 @@ from warden.codeid import code_closure
 from warden.contracts import ENGINE_SIMULATION_EPOCH, HypothesisSpec
 from warden.provenance import resolve_dataset
 from warden.registry import (
+    SCHEMA_VERSION,
     HypothesisBudgetExhaustedError,
     ResearchRegistry,
     ScreenAlreadyAttemptedError,
@@ -232,7 +233,7 @@ def test_v3_migration_keeps_old_rows_artifact_and_conservative_debt(pre_rg05_pol
         before = {table: conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
     migrated = ResearchRegistry(reg.db_path)
     with sqlite3.connect(reg.db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         assert {table: conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables} == before
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() == artifact_sha

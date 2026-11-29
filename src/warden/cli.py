@@ -28,7 +28,7 @@ ExperimentRunner: Any = None
 MANIFEST_FILE = ".warden_manifest.sha256"
 WORKTREE_OK = "Worktree integrity verified: protected contracts, warden core, and AST boundaries intact."
 UNTRUSTED_SOURCE = re.compile(r"substack|medium|twitter|x\.com|blog|http", re.IGNORECASE)
-MUTATING_COMMANDS = frozenset({"register-hypothesis", "record-tier1-sweep", "approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch", "verify", "screen", "backtest", "advance", "audit-check", "handoff", "qualify", "generate-manifest", "reconcile-attempt", "reconcile-screen"})
+MUTATING_COMMANDS = frozenset({"register-hypothesis", "record-tier1-sweep", "approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch", "authorize-portfolio-batch", "verify", "screen", "backtest", "advance", "audit-check", "handoff", "qualify", "qualify-portfolio", "generate-manifest", "reconcile-attempt", "reconcile-screen"})
 # ``advance`` mutates one spec at a time, so it takes the lease per spec instead of
 # holding it across a ``--pending`` batch (issue #101).
 BATCH_LEASED_COMMANDS = MUTATING_COMMANDS - {"advance", "generate-manifest", "handoff"}
@@ -509,6 +509,16 @@ from warden_ops.checkpoint import _replay as _replay  # noqa: PLC0414
 from warden_ops.checkpoint import cmd_continue, cmd_handoff
 
 
+def _parse_run_ids(raw_values: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for item in raw_values or []:
+        for part in str(item).split(","):
+            token = part.strip()
+            if token:
+                out.append(token)
+    return out
+
+
 def cmd_qualify(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
     if not check_worktree():
         sys.exit(2)
@@ -520,6 +530,39 @@ def cmd_qualify(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
 
     res = qualify_candidate(args.run_id, args.human_confirm_unseal, runner, batch_id=args.batch_id)
     print(canonical_json(res) if args.json else f"Qualification complete: {res['verdict']}")
+    return 0 if res["promoted"] else 1
+
+
+def cmd_qualify_portfolio(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
+    if not _check_repo_worktree(runner.repo_root):
+        sys.exit(2)
+    if not getattr(args, "unseal_holdout", False):
+        print("Error: Portfolio holdout qualification requires --unseal-holdout flag.", file=sys.stderr)
+        return 2
+    from warden.contracts import canonical_json
+    from warden.qualify import qualify_portfolio
+
+    run_ids = _parse_run_ids(getattr(args, "run_ids", None))
+    try:
+        res = qualify_portfolio(
+            run_ids or None,
+            getattr(args, "human_confirm_unseal", "") or "",
+            runner,
+            batch_id=getattr(args, "batch_id", None),
+        )
+    except (ValueError, PermissionError, FileNotFoundError, OSError, RuntimeError, sqlite3.Error) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(canonical_json(res))
+    else:
+        print(
+            f"Portfolio qualification complete: {res['verdict']} | "
+            f"HoldoutSR={res['holdout_net_sharpe_daily']:.2f} | "
+            f"Ratio={res['val_to_holdout_ratio']:.2f} | "
+            f"MaxDD={res['holdout_max_dd_pct']:.1f}% | "
+            f"PositiveSleeves={res['positive_sleeve_count']}/{res['sleeve_count']}"
+        )
     return 0 if res["promoted"] else 1
 
 
@@ -538,12 +581,19 @@ def _human_approved(args: argparse.Namespace, policy_key: str | None = None) -> 
         # Agents may close already-terminal REJECTED/EXHAUSTED hypotheses without human
         # tokens; terminal.close() enforces immutable ledger evidence & zero open claims.
         return getattr(args, "status", None) in {"REJECTED", "EXHAUSTED"}
-    if key in {"approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch"}:
+    if key in {"approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch", "authorize-portfolio-batch"}:
         expected = {"approve-research-intent": "YES_APPROVE_INTENT",
                     "record-conformance": "YES_RECORD_REVIEW",
                     "close-hypothesis": "YES_CLOSE_HYPOTHESIS",
-                    "authorize-holdout-batch": "YES_AUTHORIZE_HOLDOUT_BATCH"}[key]
+                    "authorize-holdout-batch": "YES_AUTHORIZE_HOLDOUT_BATCH",
+                    "authorize-portfolio-batch": "YES_AUTHORIZE_PORTFOLIO_BATCH"}[key]
         return os.environ.get("WARDEN_NON_INTERACTIVE") != "1" and getattr(args, "human_confirm", None) == expected
+    if key == "qualify-portfolio":
+        return (
+            os.environ.get("WARDEN_NON_INTERACTIVE") != "1"
+            and bool(getattr(args, "unseal_holdout", False))
+            and getattr(args, "human_confirm_unseal", "") == "YES_UNSEAL_HOLDOUT"
+        )
     flags = {
         "qualify": "unseal_holdout",
         "generate-manifest": "human_approve_manifest",
@@ -1189,6 +1239,34 @@ def cmd_holdout_batch(args, runner) -> int:
     return 0
 
 
+def cmd_portfolio_batch(args, runner) -> int:
+    import yaml
+
+    from warden.contracts import canonical_json
+    from warden.exposure import portfolio_status
+    from warden.qualify import authorize_portfolio_batch, describe_portfolio_batch
+
+    try:
+        if args.subcommand == "describe-portfolio-batch":
+            value = describe_portfolio_batch(_parse_run_ids(args.run_ids), runner)
+        elif args.subcommand == "portfolio-batch-status":
+            value = portfolio_status(runner.registry, args.batch_id)
+        else:
+            approval = yaml.safe_load(Path(args.approval).read_text(encoding="utf-8"))
+            value = authorize_portfolio_batch(
+                _parse_run_ids(args.run_ids),
+                runner,
+                approval,
+                args.principal,
+                args.human_confirm,
+            )
+    except (ValueError, PermissionError, OSError, RuntimeError, sqlite3.Error, yaml.YAMLError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+    print(canonical_json(value))
+    return 0
+
+
 def cmd_research_intent(args, runner) -> int:
     """Principal-attested approval and metadata-only candidate identity."""
     import yaml
@@ -1328,6 +1406,19 @@ def build_parser() -> argparse.ArgumentParser:
     authorize.add_argument("--principal", required=True)
     authorize.add_argument("--human-confirm", required=True)
     s.add_parser("holdout-batch-status").add_argument("--batch-id", required=True)
+    qp = s.add_parser("qualify-portfolio")
+    qp.add_argument("--run-ids", nargs="+", default=None)
+    qp.add_argument("--batch-id", default=None)
+    qp.add_argument("--human-confirm-unseal", default="")
+    qp.add_argument("--unseal-holdout", action="store_true")
+    p_describe = s.add_parser("describe-portfolio-batch")
+    p_describe.add_argument("--run-ids", nargs="+", required=True)
+    p_authorize = s.add_parser("authorize-portfolio-batch")
+    p_authorize.add_argument("--run-ids", nargs="+", required=True)
+    p_authorize.add_argument("--approval", required=True)
+    p_authorize.add_argument("--principal", required=True)
+    p_authorize.add_argument("--human-confirm", required=True)
+    s.add_parser("portfolio-batch-status").add_argument("--batch-id", required=True)
     # ``warden data build`` -- the declarative dataset builder (#103).  Deliberately
     # CLI-only: it is absent from scripts/mcp_warden/adapter.py's allowlist, so the MCP
     # surface gains no write authority from it.
@@ -1504,6 +1595,13 @@ def main(argv: list[str] | None = None) -> int:
             runner = _BatchRunner(registry=ResearchRegistry(_default_db_path(),
                                  readonly=args.subcommand != "authorize-holdout-batch"))
             code = cmd_holdout_batch(args, runner)
+        elif args.subcommand in {"describe-portfolio-batch", "authorize-portfolio-batch", "portfolio-batch-status"}:
+            from warden.registry import ResearchRegistry
+            from warden.runner import ExperimentRunner as _PortfolioBatchRunner
+
+            runner = _PortfolioBatchRunner(registry=ResearchRegistry(_default_db_path(),
+                                 readonly=args.subcommand != "authorize-portfolio-batch"))
+            code = cmd_portfolio_batch(args, runner)
         elif args.subcommand in {"approve-research-intent", "record-conformance", "describe-candidate", "close-hypothesis"}:
             if args.subcommand == "describe-candidate" or approval_preview:
                 from warden.registry import ResearchRegistry
@@ -1572,6 +1670,7 @@ def main(argv: list[str] | None = None) -> int:
                     auto_preflight=bool(getattr(args, "auto_preflight", False)),
                 )
             cmds = {"status": cmd_status, "verify": cmd_verify, "screen": cmd_screen, "backtest": cmd_backtest, "advance": cmd_advance, "audit-check": cmd_audit_check, "continue": cmd_continue, "qualify": cmd_qualify,
+                    "qualify-portfolio": cmd_qualify_portfolio,
                     "record-tier1-sweep": cmd_record_tier1_sweep,
                     "attempt-status": cmd_attempt_status, "reconcile-attempt": cmd_attempt_status, "verify-causality": cmd_verify_causality,
                     "reconcile-screen": cmd_reconcile_screen,

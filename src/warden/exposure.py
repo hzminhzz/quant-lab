@@ -20,8 +20,45 @@ from warden.contracts import canonical_json, utc
 
 POLICY_PATH = "contracts/holdout_exposure_policy.yaml"
 VERSION = "rg08-exposure-v1"
+PORTFOLIO_VERSION = "rg08-portfolio-v1"
 TABLES = ("holdout_batches", "holdout_exposures", "holdout_legacy_scopes",
           "holdout_batch_reads", "holdout_batch_outcomes")
+PORTFOLIO_TABLES = ("portfolio_batches", "portfolio_batch_members",
+                    "portfolio_batch_reads", "portfolio_batch_outcomes")
+PORTFOLIO_DDL = """
+CREATE TABLE IF NOT EXISTS portfolio_batches (
+    portfolio_batch_id TEXT PRIMARY KEY,
+    member_runs_json TEXT NOT NULL,
+    weights_json TEXT NOT NULL,
+    document_json TEXT NOT NULL,
+    approval_json TEXT NOT NULL,
+    approved_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS portfolio_batch_members (
+    portfolio_batch_id TEXT NOT NULL REFERENCES portfolio_batches(portfolio_batch_id),
+    run_id TEXT NOT NULL,
+    lineage_id TEXT NOT NULL,
+    contract_id TEXT NOT NULL,
+    weight REAL NOT NULL,
+    PRIMARY KEY(portfolio_batch_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS portfolio_batch_members_run ON portfolio_batch_members(run_id);
+CREATE INDEX IF NOT EXISTS portfolio_batch_members_lineage ON portfolio_batch_members(lineage_id);
+CREATE TABLE IF NOT EXISTS portfolio_batch_reads (
+    portfolio_batch_id TEXT PRIMARY KEY REFERENCES portfolio_batches(portfolio_batch_id),
+    read_started_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS portfolio_batch_outcomes (
+    portfolio_batch_id TEXT PRIMARY KEY REFERENCES portfolio_batches(portfolio_batch_id),
+    result_json TEXT NOT NULL,
+    result_sha256 TEXT NOT NULL,
+    finalized_at REAL NOT NULL
+);
+""" + "\n".join(
+    f"CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table} "
+    f"BEGIN SELECT RAISE(ABORT,'Append-only violation: {table}'); END;"
+    for table in PORTFOLIO_TABLES for op in ("UPDATE", "DELETE")
+)
 EXPOSURE_DDL = """
 CREATE TABLE IF NOT EXISTS holdout_batches (
     batch_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
@@ -48,7 +85,7 @@ CREATE TABLE IF NOT EXISTS holdout_batch_outcomes (
     f"CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table} "
     f"BEGIN SELECT RAISE(ABORT,'Append-only violation: {table}'); END;"
     for table in TABLES for op in ("UPDATE", "DELETE")
-)
+) + "\n" + PORTFOLIO_DDL
 
 
 def digest(value):
@@ -141,6 +178,17 @@ class Approval(_Strict):
         return self
 
 
+class PortfolioApproval(_Strict):
+    portfolio_batch_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    independence: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def substantive(self):
+        if any(len(v.strip()) < 20 for v in self.independence.values()):
+            raise ValueError("Explicit substantive independence review required")
+        return self
+
+
 def load_policy(root, contract, intent):
     """Verify only signed metadata before claim. Never hash the holdout itself."""
     from warden.provenance import manifest_path_for
@@ -153,8 +201,13 @@ def load_policy(root, contract, intent):
         raise ValueError("Holdout qualification requires intact signed worktree")
     raw = read_signed_manifest_entry(root, POLICY_PATH)
     policy = Policy.model_validate(yaml.safe_load(raw))
-    manifest_path = manifest_path_for(contract.contract_id, root)
-    manifest = json.loads(read_signed_manifest_entry(root, manifest_path.relative_to(root).as_posix()))
+    dataset_key = getattr(contract.governance, "dataset_id", "") or contract.contract_id
+    manifest_path = manifest_path_for(dataset_key, root)
+    manifest_raw = read_signed_manifest_entry(root, manifest_path.relative_to(root).as_posix())
+    expected_manifest_sha = getattr(contract.governance, "dataset_manifest_sha256", "")
+    if expected_manifest_sha and hashlib.sha256(manifest_raw).hexdigest() != expected_manifest_sha:
+        raise ValueError("Dataset manifest digest does not match contract dataset_manifest_sha256")
+    manifest = json.loads(manifest_raw)
     scope = policy.windows.get(contract.contract_id)
     if (not scope or not scope.dataset_sha256
             or manifest.get("holdout_path") != contract.holdout_data_path
@@ -248,6 +301,11 @@ def _history(conn, policy, *, persist):
             record.update(value)
         elif source == "batch":
             outcome = conn.execute("SELECT result_json FROM holdout_batch_outcomes WHERE batch_id=?", (eid,)).fetchone()
+            if outcome is None and record.get("portfolio_batch_id"):
+                outcome = conn.execute(
+                    "SELECT result_json FROM portfolio_batch_outcomes WHERE portfolio_batch_id=?",
+                    (record["portfolio_batch_id"],),
+                ).fetchone()
             if outcome and json.loads(outcome[0]).get("scope_uncertain"):
                 raise ValueError(f"Unresolved holdout scope incident: {eid}")
         records[eid] = record
@@ -481,3 +539,378 @@ def status(reg, batch_id):
             state = "EVIDENCE_DRIFT"
     return {"batch_id": batch_id, "state": state, "spent": bool(spent),
             "document": doc, "approval": json.loads(row[1]), "result": result}
+
+
+def _portfolio_exposure_id(portfolio_batch_id: str, run_id: str) -> str:
+    return f"portfolio:{portfolio_batch_id}:{run_id}"
+
+
+def _portfolio_document(reg, conn, prepared_sleeves, risk_parity, root, *, persist=False):
+    from warden.gates_v2 import PORTFOLIO_MIN_SLEEVES
+
+    run_ids = sorted(prepared_sleeves)
+    if len(run_ids) < PORTFOLIO_MIN_SLEEVES:
+        raise ValueError(
+            f"Frozen portfolio batch requires >= {PORTFOLIO_MIN_SLEEVES} sleeves, got {len(run_ids)}"
+        )
+    policy = None
+    policy_sha = None
+    manifest_sha = None
+    sleeve_inputs = []
+    aliases: dict[str, str] = {}
+    batch_members: set[str] = set()
+
+    for run_id in run_ids:
+        prepared = prepared_sleeves[run_id]
+        if not prepared["binding"] or not prepared["audit"] or not prepared["proof"]:
+            raise ValueError(
+                f"Frozen portfolio sleeve '{run_id}' requires governed intent, audit and causal proof"
+            )
+        candidate, intent = prepared["binding"]
+        contract = prepared["contract"]
+        p_obj, scope, p_sha, m_sha = load_policy(root, contract, intent)
+        if policy_sha is None:
+            policy, policy_sha, manifest_sha = p_obj, p_sha, m_sha
+        elif p_sha != policy_sha or m_sha != manifest_sha:
+            raise ValueError("Signed policy or manifest changed during portfolio batch verification")
+        for alias, underlying in scope.symbols.items():
+            if aliases.setdefault(alias, underlying) != underlying:
+                raise ValueError("Ambiguous canonical economic underlying across portfolio sleeves")
+        lineage, members = reg._lineage(
+            conn,
+            candidate.hypothesis_id,
+            module=candidate.strategy_module,
+            code_content_sha256=candidate.code_content_sha256,
+        )
+        sleeve_set = members | {lineage}
+        if batch_members & sleeve_set:
+            raise ValueError(
+                f"Portfolio sleeve '{run_id}' shares a lineage with another constituent sleeve"
+            )
+        batch_members.update(sleeve_set)
+        sleeve_inputs.append((run_id, prepared, candidate, intent, contract, scope, lineage, members))
+
+    prior = _history(conn, policy, persist=persist)
+    overlap: dict[str, dict] = {}
+    for eid, record in prior.items():
+        for alias, underlying in Scope.model_validate(record["scope"]).symbols.items():
+            if aliases.setdefault(alias, underlying) != underlying:
+                raise ValueError(f"Canonical underlying identity drift against {eid}")
+        old_members = set(record["hypotheses"]) | set(record["lineages"])
+        for hid in tuple(old_members):
+            if conn.execute("SELECT 1 FROM hypotheses WHERE hypothesis_id=?", (hid,)).fetchone():
+                old_members.update(reg._lineage(conn, hid)[1])
+        if old_members & batch_members:
+            raise PermissionError(f"Same or related lineage already spent: {eid}")
+        for _rid, _prep, _cand, _intent, _contract, scope, _lin, _mems in sleeve_inputs:
+            if overlaps(scope.payload(), record["scope"]):
+                overlap[eid] = record
+                break
+
+    sleeve_docs = []
+    for run_id, prepared, candidate, intent, contract, scope, lineage, members in sleeve_inputs:
+        sleeve_docs.append({
+            "run_id": run_id,
+            "hypothesis_id": candidate.hypothesis_id,
+            "contract_id": contract.contract_id,
+            "verdict": prepared["trial"]["verdict"],
+            "candidate_id": candidate.candidate_id,
+            "candidate": json.loads(candidate.payload),
+            "intent_sha256": digest(intent),
+            "lineage": lineage,
+            "members": sorted(members),
+            "scope": scope.payload(),
+            "scope_id": digest(scope.payload()),
+            "audit": prepared["audit"],
+            "proof": prepared["proof"],
+            "execution_policy": prepared["policy_kw"],
+            "holdout_refit_mode": prepared["governance"].holdout_refit_mode,
+            "holdout_path": contract.holdout_data_path,
+            "evaluation_start": contract.holdout_start.isoformat(),
+            "evaluation_end": contract.holdout_end.isoformat(),
+            "weight": float(risk_parity["weights"][run_id]),
+            "val_daily_vol": float(risk_parity["sleeve_vols_daily"][run_id]),
+            "risk_contribution": float(risk_parity["risk_contributions"][run_id]),
+        })
+
+    return {
+        "version": PORTFOLIO_VERSION,
+        "run_ids": run_ids,
+        "sleeves": sleeve_docs,
+        "weights": {rid: float(risk_parity["weights"][rid]) for rid in run_ids},
+        "risk_parity": risk_parity,
+        "policy_sha256": policy_sha,
+        "manifest_sha256": manifest_sha,
+        "overlapping_exposures": overlap,
+    }
+
+
+def describe_portfolio(reg, prepared_sleeves, risk_parity, root):
+    with reg._connect() as conn:
+        conn.execute("BEGIN")
+        doc = _portfolio_document(reg, conn, prepared_sleeves, risk_parity, root)
+    return {**doc, "portfolio_batch_sha256": digest(doc)}
+
+
+def authorize_portfolio(reg, prepared_sleeves, risk_parity, root, approval, principal):
+    if not isinstance(principal, str) or not principal.strip():
+        raise ValueError("Principal attribution required")
+    approval_obj = PortfolioApproval.model_validate(approval)
+    with reg._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        capture_legacy(conn)
+        doc = _portfolio_document(reg, conn, prepared_sleeves, risk_parity, root, persist=True)
+        batch_id = digest(doc)
+        if approval_obj.portfolio_batch_sha256 != batch_id:
+            raise ValueError("Frozen portfolio batch changed; describe and review again")
+        if set(approval_obj.independence) != set(doc["overlapping_exposures"]):
+            raise ValueError("Every overlapping exposure requires explicit independence review")
+        approved = {**approval_obj.model_dump(mode="json"), "principal": principal.strip()}
+        old = conn.execute(
+            "SELECT member_runs_json,weights_json,document_json,approval_json "
+            "FROM portfolio_batches WHERE portfolio_batch_id=?",
+            (batch_id,),
+        ).fetchone()
+        member_runs_json = canonical_json(doc["run_ids"])
+        weights_json = canonical_json(doc["weights"])
+        doc_json = canonical_json(doc)
+        approval_json = canonical_json(approved)
+        if old:
+            if tuple(old) != (member_runs_json, weights_json, doc_json, approval_json):
+                raise ValueError("Frozen portfolio batch authorization is immutable")
+        else:
+            conn.execute(
+                "INSERT INTO portfolio_batches VALUES (?,?,?,?,?,?)",
+                (batch_id, member_runs_json, weights_json, doc_json, approval_json, time.time()),
+            )
+            for sleeve in doc["sleeves"]:
+                conn.execute(
+                    "INSERT INTO portfolio_batch_members VALUES (?,?,?,?,?)",
+                    (batch_id, sleeve["run_id"], sleeve["lineage"], sleeve["contract_id"], sleeve["weight"]),
+                )
+    return {"portfolio_batch_id": batch_id, "document": doc, "approval": approved}
+
+
+def portfolio_batch_run_ids(reg, portfolio_batch_id: str) -> list[str]:
+    if not portfolio_batch_id:
+        raise ValueError("portfolio_batch_id must be nonempty")
+    with reg._connect() as conn:
+        row = conn.execute(
+            "SELECT member_runs_json FROM portfolio_batches WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone()
+    if not row:
+        raise ValueError(f"Unknown frozen portfolio batch '{portfolio_batch_id}'")
+    return list(json.loads(row[0]))
+
+
+def claim_portfolio(reg, prepared_sleeves, risk_parity, root, portfolio_batch_id, *, holdout_override=False):
+    """Verify the frozen multi-sleeve portfolio batch, then atomically spend ALL lineages."""
+    if not portfolio_batch_id:
+        raise ValueError("Portfolio qualification requires an authorized frozen portfolio batch")
+    if holdout_override:
+        raise ValueError("Governed portfolio qualification cannot substitute holdout artifacts")
+    run_ids = sorted(prepared_sleeves)
+    with reg._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT member_runs_json,weights_json,document_json,approval_json "
+            "FROM portfolio_batches WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone()
+        if not row or json.loads(row[0]) != run_ids:
+            raise ValueError("Unknown or mismatched authorized frozen portfolio batch")
+        for rid in run_ids:
+            eid = _portfolio_exposure_id(portfolio_batch_id, rid)
+            if conn.execute("SELECT 1 FROM holdout_exposures WHERE exposure_id=?", (eid,)).fetchone():
+                raise PermissionError("Frozen portfolio holdout batch already spent; never replay")
+        capture_legacy(conn)
+        doc = _portfolio_document(reg, conn, prepared_sleeves, risk_parity, root, persist=True)
+        if digest(doc) != portfolio_batch_id or row[2] != canonical_json(doc):
+            raise ValueError("Frozen portfolio batch or exposure history changed")
+        approval = json.loads(row[3])
+        if (approval.get("portfolio_batch_sha256") != portfolio_batch_id
+                or set(approval["independence"]) != set(doc["overlapping_exposures"])):
+            raise ValueError("Frozen portfolio batch independence approval changed")
+
+        from warden.codeid import code_closure
+
+        for sleeve in doc["sleeves"]:
+            rid = sleeve["run_id"]
+            prepared = prepared_sleeves[rid]
+            candidate, _ = prepared["binding"]
+            status_row = conn.execute(
+                "SELECT status FROM hypotheses WHERE hypothesis_id=?", (candidate.hypothesis_id,)
+            ).fetchone()
+            if not status_row or status_row[0] != "ACTIVE":
+                raise ValueError(f"Portfolio sleeve hypothesis '{candidate.hypothesis_id}' is no longer active")
+            audit = conn.execute(
+                "SELECT audit_id,verdict FROM audit_evidence WHERE run_id=? ORDER BY created_at DESC LIMIT 1",
+                (rid,),
+            ).fetchone()
+            if not audit or tuple(audit) != (sleeve["audit"]["audit_id"], "APPROVED"):
+                raise ValueError(f"Frozen audit changed before claim for sleeve '{rid}'")
+            if not reg.effective_eligibility(rid)["eligible"]:
+                raise ValueError(f"Frozen eligibility changed before claim for sleeve '{rid}'")
+            if reg.causal_proof_for_run(rid, root) != sleeve["proof"]:
+                raise ValueError(f"Frozen causal proof changed before claim for sleeve '{rid}'")
+            if code_closure(root, candidate.strategy_module)[0] != candidate.strategy_code_sha256:
+                raise ValueError(f"Frozen candidate code changed before claim for sleeve '{rid}'")
+            if conn.execute(
+                "SELECT 1 FROM holdout_claims WHERE lineage_id=?", (sleeve["lineage"],)
+            ).fetchone():
+                raise PermissionError(f"Lineage '{sleeve['lineage']}' already spent")
+
+        now = time.time()
+        for sleeve in doc["sleeves"]:
+            rid = sleeve["run_id"]
+            eid = _portfolio_exposure_id(portfolio_batch_id, rid)
+            _put_exposure(conn, eid, rid, "batch", {
+                "portfolio_batch_id": portfolio_batch_id,
+                "run_id": rid,
+                "lineages": [sleeve["lineage"]],
+                "hypotheses": sleeve["members"],
+                "scope": sleeve["scope"],
+            })
+            conn.execute(
+                "INSERT INTO holdout_claims (lineage_id,run_id,state,claimed_at) VALUES (?,?,?,?)",
+                (sleeve["lineage"], rid, "CLAIMED", now),
+            )
+    return doc
+
+
+def mark_portfolio_read(reg, portfolio_batch_id, doc):
+    with reg._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT document_json FROM portfolio_batches WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone()
+        if not row or row[0] != canonical_json(doc) or digest(doc) != portfolio_batch_id:
+            raise PermissionError("No matching durable portfolio batch claim")
+        if conn.execute(
+            "SELECT 1 FROM portfolio_batch_reads WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone():
+            raise PermissionError("Frozen portfolio holdout read already started; never replay")
+        now = time.time()
+        for sleeve in doc["sleeves"]:
+            eid = _portfolio_exposure_id(portfolio_batch_id, sleeve["run_id"])
+            if not conn.execute(
+                "SELECT 1 FROM holdout_exposures WHERE exposure_id=? AND source='batch'", (eid,)
+            ).fetchone():
+                raise PermissionError(f"Missing durable portfolio batch exposure for '{sleeve['run_id']}'")
+            updated = conn.execute(
+                "UPDATE holdout_claims SET state='READ_STARTED',read_started_at=? "
+                "WHERE lineage_id=? AND run_id=? AND state='CLAIMED'",
+                (now, sleeve["lineage"], sleeve["run_id"]),
+            ).rowcount
+            if updated != 1:
+                raise PermissionError(f"No fresh exclusive holdout claim for sleeve '{sleeve['run_id']}'")
+        conn.execute("INSERT INTO portfolio_batch_reads VALUES (?,?)", (portfolio_batch_id, now))
+
+
+def finalize_portfolio(conn, portfolio_batch_id, result):
+    if not conn.execute(
+        "SELECT 1 FROM portfolio_batch_reads WHERE portfolio_batch_id=?", (portfolio_batch_id,)
+    ).fetchone():
+        raise ValueError("Portfolio holdout result requires durable read-start")
+    row = conn.execute(
+        "SELECT member_runs_json,document_json FROM portfolio_batches WHERE portfolio_batch_id=?",
+        (portfolio_batch_id,),
+    ).fetchone()
+    if not row:
+        raise ValueError("Unknown frozen portfolio batch")
+    doc = json.loads(row[1])
+    if (digest(doc) != portfolio_batch_id
+            or result.get("portfolio_batch_id") != portfolio_batch_id
+            or result.get("run_ids") != json.loads(row[0])):
+        raise ValueError("Portfolio holdout outcome differs from frozen batch")
+    if not result.get("scope_uncertain"):
+        sleeves_out = result.get("sleeves") or {}
+        if set(sleeves_out) != set(doc["run_ids"]):
+            raise ValueError("Portfolio outcome sleeve set differs from frozen batch")
+        for sleeve_doc in doc["sleeves"]:
+            rid = sleeve_doc["run_id"]
+            s_out = sleeves_out[rid]
+            if (s_out.get("holdout_sha256") != sleeve_doc["scope"]["dataset_sha256"]
+                    or abs(float(s_out.get("weight", -1.0)) - float(sleeve_doc["weight"])) > 1e-12):
+                raise ValueError(f"Portfolio outcome evidence differs for sleeve '{rid}'")
+        art = result.get("artifacts") or {}
+        if not art.get("portfolio_path") or not art.get("portfolio_sha256"):
+            raise ValueError("Portfolio holdout outcome missing combined return artifact")
+    conn.execute(
+        "INSERT INTO portfolio_batch_outcomes VALUES (?,?,?,?)",
+        (portfolio_batch_id, canonical_json(result), digest(result), time.time()),
+    )
+
+
+def record_portfolio_scope_incident(reg, portfolio_batch_id, run_ids, reason):
+    with reg._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        finalize_portfolio(conn, portfolio_batch_id, {
+            "portfolio_batch_id": portfolio_batch_id,
+            "run_ids": sorted(run_ids),
+            "scope_uncertain": True,
+            "reason": reason,
+        })
+
+
+def portfolio_status(reg, portfolio_batch_id):
+    with reg._connect() as conn:
+        row = conn.execute(
+            "SELECT document_json,approval_json FROM portfolio_batches WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError("Unknown frozen portfolio batch")
+        doc = json.loads(row[0])
+        if digest(doc) != portfolio_batch_id:
+            raise ValueError("Frozen portfolio batch integrity drift")
+        spent_count = sum(
+            1
+            for rid in doc["run_ids"]
+            if conn.execute(
+                "SELECT 1 FROM holdout_exposures WHERE exposure_id=?",
+                (_portfolio_exposure_id(portfolio_batch_id, rid),),
+            ).fetchone()
+        )
+        read = conn.execute(
+            "SELECT 1 FROM portfolio_batch_reads WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone()
+        outcome = conn.execute(
+            "SELECT result_json,result_sha256 FROM portfolio_batch_outcomes WHERE portfolio_batch_id=?",
+            (portfolio_batch_id,),
+        ).fetchone()
+    result = json.loads(outcome[0]) if outcome else None
+    if outcome and digest(result) != outcome[1]:
+        raise ValueError("Frozen portfolio outcome integrity drift")
+    spent = spent_count == len(doc["run_ids"])
+    partial_spend = 0 < spent_count < len(doc["run_ids"])
+    if partial_spend:
+        state = "EVIDENCE_DRIFT"
+    else:
+        state = "FINALIZED" if outcome else "READ_STARTED" if read else "CLAIMED" if spent else "AUTHORIZED"
+    if result and result.get("scope_uncertain"):
+        state = "SCOPE_UNCERTAIN"
+    elif result and state == "FINALIZED":
+        try:
+            from warden_evidence.return_artifacts import read_return_stream
+
+            root = reg.db_path.parent / "returns"
+            art = result["artifacts"]
+            read_return_stream(art["portfolio_path"], root, expected_sha256=art["portfolio_sha256"])
+            for rid in doc["run_ids"]:
+                s_art = art["sleeves"][rid]
+                read_return_stream(s_art["path"], root, expected_sha256=s_art["sha256"])
+        except (OSError, ValueError, KeyError):
+            state = "EVIDENCE_DRIFT"
+    return {
+        "portfolio_batch_id": portfolio_batch_id,
+        "state": state,
+        "spent": bool(spent),
+        "document": doc,
+        "approval": json.loads(row[1]),
+        "result": result,
+    }

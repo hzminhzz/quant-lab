@@ -16,6 +16,7 @@ from tests.test_rg06_incremental import _control_panel, _long_module
 from warden import exposure
 from warden.contracts import utc
 from warden.qualify import authorize_holdout_batch, describe_holdout_batch, qualify_candidate
+from warden.registry import SCHEMA_VERSION
 from warden_ops.integrity import generate_manifest
 
 TEST_KEY = "rg08-scratch-test-key-only"
@@ -342,7 +343,7 @@ def test_v7_upgrade_preserves_legacy_repeated_exposures(tiny_repo):
         before_qual = conn.execute("SELECT * FROM qualifications").fetchall()
     ResearchRegistry(f.registry.db_path)
     with sqlite3.connect(f.registry.db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert conn.execute("SELECT * FROM holdout_claims").fetchall() == before_claim
         assert conn.execute("SELECT * FROM qualifications").fetchall() == before_qual
         assert conn.execute("SELECT exposure_id,source FROM holdout_exposures ORDER BY exposure_id").fetchall() == [

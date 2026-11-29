@@ -10,13 +10,13 @@ from __future__ import annotations
 import inspect
 import math
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
 from scipy import stats
 
-from warden.contracts import Stage1Report
+from warden.contracts import PROMOTED, PROXY_HOLDOUT_PASS, REJECTED_ON_HOLDOUT, Stage1Report
 
 GATE_VERSION_V2 = "gates_v2"
 
@@ -67,6 +67,15 @@ STAGE3_MIN_ACTIVE_DAYS = 30
 STAGE3_MAX_PBO = 0.50
 SR_CLIP_BOUNDS_ANN = (-3.0, 4.0)
 EULER_GAMMA = 0.5772156649015329
+
+# Holdout & Track B Frozen Multi-Sleeve Portfolio Batch Qualification thresholds (PR-4)
+HOLDOUT_MAX_DD_CAP = 20.0
+PORTFOLIO_MIN_SLEEVES = 3
+PORTFOLIO_MAX_ABS_CORR = SLEEVE_MAX_ABS_CORR
+PORTFOLIO_MIN_POSITIVE_SLEEVE_FRAC = 0.75
+PORTFOLIO_MIN_OVERLAP_DAYS = 20
+PORTFOLIO_MAX_RISK_CONTRIBUTION = 0.55
+PORTFOLIO_MIN_EFFECTIVE_N_RISK = 2.0
 
 
 def _extract_numeric(obj: Any, attr_names: tuple[str, ...]) -> float | None:
@@ -1232,4 +1241,250 @@ def evaluate_stage3_verdict_v2(
             "max_abs_corr_to_book": max_abs_corr_to_book,
             "pbo": pbo,
         },
+    }
+
+
+def compute_portfolio_risk_parity(
+    sleeve_daily_returns: Mapping[str, Sequence[float] | np.ndarray],
+    *,
+    periods_per_year: int = 252,
+    weights: Mapping[str, float] | None = None,
+    min_sleeves: int = PORTFOLIO_MIN_SLEEVES,
+    max_abs_corr: float = PORTFOLIO_MAX_ABS_CORR,
+    max_risk_contribution: float = PORTFOLIO_MAX_RISK_CONTRIBUTION,
+    min_effective_n_risk: float = PORTFOLIO_MIN_EFFECTIVE_N_RISK,
+    max_gross_weight: float = 1.0,
+) -> dict[str, Any]:
+    """Fit and validate exploratory inverse-volatility risk-parity portfolio weights.
+
+    Strictly pre-holdout: computes pairwise daily correlations, verifies orthogonality
+    (``|corr| <= max_abs_corr``), derives unit-gross inverse-vol weights (or validates
+    caller-supplied weights), and checks risk-contribution balance and gross leverage.
+    """
+    run_ids = sorted(str(k) for k in sleeve_daily_returns)
+    if len(run_ids) < int(min_sleeves):
+        raise ValueError(
+            f"Portfolio batch requires at least {int(min_sleeves)} distinct sleeves, "
+            f"got {len(run_ids)}."
+        )
+    bpy = int(periods_per_year)
+    if bpy < 1:
+        raise ValueError(f"periods_per_year must be >= 1, got {bpy}")
+
+    vectors: list[np.ndarray] = []
+    expected_len: int | None = None
+    vols: dict[str, float] = {}
+    for rid in run_ids:
+        arr = np.asarray(sleeve_daily_returns[rid], dtype=float)
+        if arr.ndim != 1 or len(arr) < PORTFOLIO_MIN_OVERLAP_DAYS or not np.isfinite(arr).all():
+            raise ValueError(
+                f"Sleeve '{rid}' must provide >= {PORTFOLIO_MIN_OVERLAP_DAYS} finite daily returns."
+            )
+        if expected_len is None:
+            expected_len = len(arr)
+        elif len(arr) != expected_len:
+            raise ValueError(
+                f"Sleeve '{rid}' return length {len(arr)} disagrees with aligned length {expected_len}."
+            )
+        sd = float(np.std(arr, ddof=1))
+        if not math.isfinite(sd) or sd <= 1e-12:
+            raise ValueError(f"Sleeve '{rid}' has degenerate daily volatility ({sd}).")
+        vols[rid] = sd
+        vectors.append(arr)
+
+    mat = np.column_stack(vectors)
+    corr_mat = np.corrcoef(mat, rowvar=False)
+    pairwise_corrs: dict[str, float] = {}
+    max_abs_pairwise = 0.0
+    for i in range(len(run_ids)):
+        for j in range(i + 1, len(run_ids)):
+            c_val = float(corr_mat[i, j])
+            if not math.isfinite(c_val):
+                raise ValueError(
+                    f"Non-finite correlation between sleeves '{run_ids[i]}' and '{run_ids[j]}'."
+                )
+            pair_key = f"{run_ids[i]}__{run_ids[j]}"
+            pairwise_corrs[pair_key] = c_val
+            max_abs_pairwise = max(max_abs_pairwise, abs(c_val))
+            if abs(c_val) > float(max_abs_corr) + 1e-12:
+                raise ValueError(
+                    f"Sleeves '{run_ids[i]}' and '{run_ids[j]}' exceed orthogonality limit: "
+                    f"|corr|={abs(c_val):.3f} > {float(max_abs_corr):.2f}."
+                )
+
+    if weights is None:
+        inv_vols = np.asarray([1.0 / vols[rid] for rid in run_ids], dtype=float)
+        w_vec = inv_vols / float(np.sum(inv_vols))
+        weighting_method = "exploratory_inverse_vol"
+    else:
+        if set(weights) != set(run_ids):
+            raise ValueError("Custom weights keys must exactly match constituent run_ids.")
+        w_vec = np.asarray([float(weights[rid]) for rid in run_ids], dtype=float)
+        if not np.isfinite(w_vec).all() or np.any(w_vec <= 0.0):
+            raise ValueError("Portfolio sleeve weights must be finite and strictly positive.")
+        if abs(float(np.sum(w_vec)) - 1.0) > 1e-6:
+            raise ValueError(
+                f"Portfolio sleeve weights must sum to 1.0 (got {float(np.sum(w_vec)):.6f})."
+            )
+        weighting_method = "custom_validated"
+
+    gross_weight_sum = float(np.sum(np.abs(w_vec)))
+    if gross_weight_sum > float(max_gross_weight) + 1e-9:
+        raise ValueError(
+            f"Portfolio gross sleeve weight {gross_weight_sum:.4f} exceeds contract cap "
+            f"{float(max_gross_weight):.4f}."
+        )
+
+    cov_mat = np.cov(mat, rowvar=False, ddof=1)
+    port_var = float(w_vec @ cov_mat @ w_vec)
+    if not math.isfinite(port_var) or port_var <= 1e-18:
+        raise ValueError("Combined exploratory portfolio variance is degenerate.")
+    rc_vec = (w_vec * (cov_mat @ w_vec)) / port_var
+    if not np.isfinite(rc_vec).all() or np.any(rc_vec <= 0.0):
+        raise ValueError("Portfolio risk contributions must be finite and strictly positive.")
+
+    max_rc = float(np.max(rc_vec))
+    effective_n_weights = float(1.0 / float(np.sum(w_vec * w_vec)))
+    effective_n_risk = float(1.0 / float(np.sum(rc_vec * rc_vec)))
+    if max_rc > float(max_risk_contribution) + 1e-9:
+        raise ValueError(
+            f"Portfolio risk concentration {max_rc:.3f} exceeds max_risk_contribution "
+            f"{float(max_risk_contribution):.2f}."
+        )
+    if effective_n_risk < float(min_effective_n_risk) - 1e-9:
+        raise ValueError(
+            f"Portfolio effective risk count {effective_n_risk:.2f} < minimum "
+            f"{float(min_effective_n_risk):.2f}."
+        )
+
+    port_ret = mat @ w_vec
+    port_sd = float(np.std(port_ret, ddof=1))
+    val_port_sr = (float(np.mean(port_ret)) / port_sd * math.sqrt(bpy)) if port_sd > 1e-12 else 0.0
+    _, val_port_max_dd = _cvar_95_and_max_dd(port_ret)
+
+    return {
+        "weighting_method": weighting_method,
+        "weights": {rid: float(w_vec[i]) for i, rid in enumerate(run_ids)},
+        "sleeve_vols_daily": {rid: float(vols[rid]) for rid in run_ids},
+        "risk_contributions": {rid: float(rc_vec[i]) for i, rid in enumerate(run_ids)},
+        "pairwise_correlations": pairwise_corrs,
+        "max_abs_pairwise_corr": float(max_abs_pairwise),
+        "gross_weight_sum": gross_weight_sum,
+        "effective_n_weights": effective_n_weights,
+        "effective_n_risk": effective_n_risk,
+        "max_risk_contribution": max_rc,
+        "val_shared_days": int(expected_len or 0),
+        "periods_per_year": bpy,
+        "val_portfolio_sharpe_daily": float(val_port_sr),
+        "val_portfolio_max_dd_pct": float(val_port_max_dd),
+    }
+
+
+def evaluate_portfolio_holdout_v2(
+    sleeve_holdout_daily_returns: Mapping[str, Sequence[float] | np.ndarray],
+    frozen_weights: Mapping[str, float],
+    val_portfolio_sharpe_daily: float,
+    *,
+    periods_per_year: int = 252,
+    sr_floor: float = 0.80,
+    ratio_floor: float = 0.50,
+    max_dd_cap: float = HOLDOUT_MAX_DD_CAP,
+    min_positive_sleeve_frac: float = PORTFOLIO_MIN_POSITIVE_SLEEVE_FRAC,
+    promotion_capped: bool = False,
+) -> dict[str, Any]:
+    """Evaluate a frozen multi-sleeve RG-08 portfolio batch on aligned holdout UTC days.
+
+    Applies pre-registered exploratory weights without re-fitting and enforces:
+      - combined holdout daily net Sharpe > ``sr_floor`` (0.80)
+      - ``val_to_holdout_ratio`` >= ``ratio_floor`` (0.50)
+      - combined holdout MaxDD <= ``max_dd_cap`` (20.0%)
+      - fraction of individually positive sleeves >= ``min_positive_sleeve_frac`` (0.75)
+    """
+    run_ids = sorted(str(k) for k in frozen_weights)
+    if len(run_ids) < PORTFOLIO_MIN_SLEEVES:
+        raise ValueError(
+            f"Frozen portfolio requires at least {PORTFOLIO_MIN_SLEEVES} sleeves, got {len(run_ids)}."
+        )
+    if set(sleeve_holdout_daily_returns) != set(run_ids):
+        raise ValueError("Holdout sleeve return keys do not match frozen portfolio weights.")
+    val_sr = float(val_portfolio_sharpe_daily)
+    if not math.isfinite(val_sr) or val_sr <= 0.0:
+        raise ValueError(f"Validation portfolio Sharpe must be finite positive, got {val_sr}.")
+    bpy = int(periods_per_year)
+    if bpy < 1:
+        raise ValueError(f"periods_per_year must be >= 1, got {bpy}")
+
+    w_vec = np.asarray([float(frozen_weights[rid]) for rid in run_ids], dtype=float)
+    if not np.isfinite(w_vec).all() or np.any(w_vec <= 0.0) or abs(float(np.sum(w_vec)) - 1.0) > 1e-6:
+        raise ValueError("Frozen portfolio weights are invalid.")
+
+    vectors: list[np.ndarray] = []
+    expected_len: int | None = None
+    sleeve_stats: dict[str, dict[str, Any]] = {}
+    positive_count = 0
+    for i, rid in enumerate(run_ids):
+        arr = np.asarray(sleeve_holdout_daily_returns[rid], dtype=float)
+        if arr.ndim != 1 or len(arr) < PORTFOLIO_MIN_OVERLAP_DAYS or not np.isfinite(arr).all():
+            raise ValueError(
+                f"Holdout sleeve '{rid}' must provide >= {PORTFOLIO_MIN_OVERLAP_DAYS} finite daily returns."
+            )
+        if expected_len is None:
+            expected_len = len(arr)
+        elif len(arr) != expected_len:
+            raise ValueError(
+                f"Holdout sleeve '{rid}' length {len(arr)} != aligned length {expected_len}."
+            )
+        sd = float(np.std(arr, ddof=1))
+        sr_d = (float(np.mean(arr)) / sd * math.sqrt(bpy)) if sd > 1e-12 else 0.0
+        _, dd_d = _cvar_95_and_max_dd(arr)
+        is_pos = sr_d > 0.0
+        if is_pos:
+            positive_count += 1
+        sleeve_stats[rid] = {
+            "weight": float(w_vec[i]),
+            "holdout_net_sharpe_daily": float(sr_d),
+            "holdout_max_dd_pct": float(dd_d),
+            "positive": bool(is_pos),
+        }
+        vectors.append(arr)
+
+    mat = np.column_stack(vectors)
+    port_daily = mat @ w_vec
+    port_sd = float(np.std(port_daily, ddof=1))
+    holdout_sr = (float(np.mean(port_daily)) / port_sd * math.sqrt(bpy)) if port_sd > 1e-12 else 0.0
+    _, holdout_dd = _cvar_95_and_max_dd(port_daily)
+    ratio = float(holdout_sr / max(val_sr, 1e-6))
+    positive_frac = float(positive_count / len(run_ids))
+
+    checks = {
+        "holdout_sharpe": bool(holdout_sr > float(sr_floor)),
+        "val_to_holdout_ratio": bool(ratio >= float(ratio_floor)),
+        "holdout_max_dd": bool(holdout_dd <= float(max_dd_cap)),
+        "positive_sleeve_frac": bool(positive_frac >= float(min_positive_sleeve_frac) - 1e-12),
+    }
+    failed_checks = [name for name, ok in checks.items() if not ok]
+    numeric_pass = not failed_checks
+    promoted = bool(numeric_pass and not promotion_capped)
+    if not numeric_pass:
+        verdict = REJECTED_ON_HOLDOUT
+    elif promotion_capped:
+        verdict = PROXY_HOLDOUT_PASS
+    else:
+        verdict = PROMOTED
+
+    return {
+        "portfolio_daily_returns": port_daily,
+        "holdout_shared_days": int(expected_len or 0),
+        "holdout_net_sharpe_daily": float(holdout_sr),
+        "holdout_max_dd_pct": float(holdout_dd),
+        "val_to_holdout_ratio": ratio,
+        "positive_sleeve_count": int(positive_count),
+        "positive_sleeve_frac": positive_frac,
+        "checks": checks,
+        "failed_checks": failed_checks,
+        "numeric_pass": numeric_pass,
+        "promotion_capped": bool(promotion_capped),
+        "promoted": promoted,
+        "verdict": verdict,
+        "sleeve_stats": sleeve_stats,
     }

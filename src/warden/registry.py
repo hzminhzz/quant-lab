@@ -245,7 +245,7 @@ def _insert(conn, table, values):
                  tuple(values.values()))
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 """Current ``PRAGMA user_version`` of the registry schema.
 
 ``0`` means "unversioned legacy": the 15 tables and 14 triggers already existed before
@@ -274,6 +274,10 @@ outcomes; historical trial/selection rows remain unchanged.
 and ``screen_receipts`` (plus ``strategy_code_sha256`` on ``screen_receipts``), plus
 ``selection_group_keff``, ``tier1_sweeps``, and ``correlated_lineage_links`` via
 ``warden.search_debt`` while preserving all legacy tables, rows, and triggers untouched.
+``12`` (gates-v2 PR-4) adds immutable RG-08 multi-sleeve portfolio batch tables
+(``portfolio_batches``, ``portfolio_batch_members``, ``portfolio_batch_reads``,
+``portfolio_batch_outcomes``) and their append-only triggers via ``warden.exposure``;
+additive and idempotent with zero historical rewrites.
 A newer schema is
 refused instead of guessed at.
 

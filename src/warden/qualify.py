@@ -2,19 +2,46 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 from warden import exposure, incremental
 from warden.codeid import code_closure
-from warden.contracts import PROMOTED, PROXY_HOLDOUT_PASS, REJECTED_ON_HOLDOUT, canonical_json
+from warden.contracts import (
+    CANDIDATE_VERDICTS,
+    GATE_VERSION_V2,
+    OVERLAY_CANDIDATE,
+    PORTFOLIO_SLEEVE_CANDIDATE,
+    PROMOTED,
+    PROXY_HOLDOUT_PASS,
+    REJECTED_ON_HOLDOUT,
+    SOLO_QUALIFIABLE_VERDICTS,
+    STANDALONE_CANDIDATE,
+    canonical_json,
+)
 from warden.engine_sim import extract_execution_policy
 from warden.evaluation import EvaluationKernel
-from warden.gates import HOLDOUT_RATIO_FLOOR, HOLDOUT_SR_FLOOR
+from warden.gates import (
+    HOLDOUT_MAX_DD_CAP,
+    HOLDOUT_RATIO_FLOOR,
+    HOLDOUT_SR_FLOOR,
+    PORTFOLIO_MIN_OVERLAP_DAYS,
+    PORTFOLIO_MIN_POSITIVE_SLEEVE_FRAC,
+    PORTFOLIO_MIN_SLEEVES,
+    compute_daily_psr,
+    compute_portfolio_risk_parity,
+    daily_periods_per_year,
+    evaluate_portfolio_holdout_v2,
+    resolve_evaluation_returns,
+)
+from warden.gates_v2 import _cvar_95_and_max_dd
 from warden.market_data import ROLE_HOLDOUT, MarketDataGateway
 from warden.protocols import (
     detect_strategy_protocol,
@@ -38,7 +65,7 @@ def _human_gate(token, expected):
         raise PermissionError(f"Holdout authorization requires confirmation token {expected!r}.")
 
 
-def _prepare_qualification(run_id, runner, holdout_override_path=None):
+def _prepare_qualification(run_id, runner, holdout_override_path=None, *, allow_sleeve: bool = False):
     """No holdout bytes or results are accessed here; reused at freeze and claim."""
     from warden.contract_source import is_sandbox_contract
 
@@ -74,8 +101,19 @@ def _prepare_qualification(run_id, runner, holdout_override_path=None):
         if not eligibility["eligible"]:
             raise ValueError(
                 f"Run ID '{run_id}' is not market-eligible for holdout qualification: {eligibility['reason']}")
-        if trial.get("verdict") != "CANDIDATE_FOR_QUALIFICATION":
-            raise ValueError(f"Run ID '{run_id}' has verdict '{trial.get('verdict')}'; only CANDIDATE_FOR_QUALIFICATION trials can be qualified.")
+        verdict = trial.get("verdict")
+        if not allow_sleeve and verdict == PORTFOLIO_SLEEVE_CANDIDATE:
+            raise PermissionError(
+                f"Run ID '{run_id}' has verdict '{PORTFOLIO_SLEEVE_CANDIDATE}'; Track B portfolio "
+                "sleeves cannot be unsealed solo on holdout. Freeze >= 3 orthogonal sleeves into "
+                "an RG-08 portfolio batch via `warden qualify-portfolio`."
+            )
+        allowed_verdicts = CANDIDATE_VERDICTS if allow_sleeve else SOLO_QUALIFIABLE_VERDICTS
+        if verdict not in allowed_verdicts:
+            raise ValueError(
+                f"Run ID '{run_id}' has verdict '{verdict}'; eligible verdicts are "
+                f"{sorted(allowed_verdicts)}."
+            )
         val_sr = float(trial.get("net_sharpe", 0.0))
         if val_sr <= 0.0:
             raise ValueError(f"Trial '{run_id}' has non-positive validation Net Sharpe ({val_sr:.2f}); cannot qualify.")
@@ -329,11 +367,44 @@ def qualify_candidate(
         if code_closure(runner.repo_root, candidate.strategy_module)[0] != candidate.strategy_code_sha256:
             raise ValueError("Frozen holdout candidate code changed")
 
-    h_net_sr = m["net_sharpe"]
-    ratio = float(h_net_sr / max(float(trial.get("net_sharpe", 0.0)), 1e-6))
+    from warden_evidence.selection_alignment import utc_ns
+
+    eval_net, _, eval_ppy, eval_basis = resolve_evaluation_returns(
+        tape.net_returns,
+        timestamps_ns=utc_ns(ts[execution_slice]),
+        bars_per_year=market.bars_per_year,
+        asset_class=contract.asset_class,
+    )
+    daily_psr = compute_daily_psr(eval_net, periods_per_year=eval_ppy)
+    _, daily_max_dd = (
+        _cvar_95_and_max_dd(eval_net) if len(eval_net) >= 2 else (0.0, abs(float(m["max_drawdown_pct"])))
+    )
+    is_v2_trial = (
+        trial.get("gate_version") == GATE_VERSION_V2
+        or trial.get("verdict") in {STANDALONE_CANDIDATE, OVERLAY_CANDIDATE}
+    )
+    h_net_sr = float(daily_psr["ann_sharpe"]) if is_v2_trial else float(m["net_sharpe"])
+    h_max_dd_pct = float(daily_max_dd) if is_v2_trial else abs(float(m["max_drawdown_pct"]))
+    val_sr_for_ratio = float(trial.get("net_sharpe", 0.0))
+    if is_v2_trial:
+        diag = json.loads(trial.get("diagnostics_json") or "{}")
+        v2_s3 = diag.get("v2_stage3") if isinstance(diag.get("v2_stage3"), dict) else {}
+        v2_metrics = v2_s3.get("metrics") if isinstance(v2_s3.get("metrics"), dict) else {}
+        v2_net_daily = (
+            v2_metrics.get("net_sharpe_daily")
+            if v2_metrics.get("net_sharpe_daily") is not None
+            else v2_s3.get("net_sharpe_daily")
+        )
+        if v2_net_daily is not None:
+            val_sr_for_ratio = float(v2_net_daily)
+    ratio = float(h_net_sr / max(val_sr_for_ratio, 1e-6))
     # The numeric holdout conjunct is unchanged; the evidence tier decides only
     # whether clearing it may be called market promotion.
-    absolute_pass = (h_net_sr > HOLDOUT_SR_FLOOR) and (ratio >= HOLDOUT_RATIO_FLOOR)
+    absolute_pass = (
+        (h_net_sr > HOLDOUT_SR_FLOOR)
+        and (ratio >= HOLDOUT_RATIO_FLOOR)
+        and (h_max_dd_pct <= HOLDOUT_MAX_DD_CAP)
+    )
     numeric_pass = absolute_pass and (comparison is None or comparison["status"] == "PASS")
     promotion_capped = governance.is_promotion_capped
     promoted = bool(numeric_pass and not promotion_capped)
@@ -348,6 +419,8 @@ def qualify_candidate(
     qual_id = f"QUAL-{run_id}"
 
     result = {"qual_id": qual_id, "run_id": run_id, "lineage_id": lineage_id, "holdout_net_sharpe": h_net_sr,
+            "holdout_net_sharpe_daily": float(daily_psr["ann_sharpe"]),
+            "holdout_max_dd_pct": h_max_dd_pct, "eval_basis": eval_basis,
             "val_to_holdout_ratio": ratio, "promoted": promoted, "verdict": verdict,
             "holdout_override": holdout_override, "data_provenance": eligibility["data_provenance"],
             "evidence_tier": governance.evidence_tier,
@@ -379,4 +452,430 @@ def qualify_candidate(
                      (verdict, time.time(), lineage_id, run_id)).rowcount
         if updated != 1:
             raise ValueError("Missing matching holdout read-start")
+    return result
+
+
+_NS_PER_DAY = 86_400_000_000_000
+
+
+def _normalize_run_ids(run_ids: Sequence[str]) -> list[str]:
+    cleaned = [str(r).strip() for r in run_ids if str(r).strip()]
+    if len(set(cleaned)) != len(cleaned):
+        raise ValueError("Portfolio batch run_ids must be distinct (duplicates provided).")
+    if len(cleaned) < PORTFOLIO_MIN_SLEEVES:
+        raise ValueError(
+            f"Portfolio batch requires at least {PORTFOLIO_MIN_SLEEVES} distinct sleeves, "
+            f"got {len(cleaned)}."
+        )
+    return sorted(cleaned)
+
+
+def _daily_stream_with_ns(
+    returns: np.ndarray,
+    timestamps_ns: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, dict[Any, int]]:
+    from warden_evidence.selection_alignment import compound_by_utc_day, utc_days
+
+    days, daily = compound_by_utc_day(timestamps_ns, returns)
+    day_keys = utc_days(timestamps_ns)
+    uniq_days, first_idx = np.unique(day_keys, return_index=True)
+    floored_ns = (timestamps_ns // _NS_PER_DAY) * _NS_PER_DAY
+    day_to_ns = {
+        k: int(v) for k, v in zip(uniq_days.tolist(), floored_ns[first_idx].tolist(), strict=True)
+    }
+    return days, daily, day_to_ns
+
+
+def _load_exploratory_daily_returns(trial: dict[str, Any], reg) -> tuple[np.ndarray | None, np.ndarray]:
+    run_id = str(trial["run_id"])
+    raw_json = trial.get("returns_json") or ""
+    if not raw_json or raw_json == "[]":
+        raise ValueError(f"Trial '{run_id}' has no recorded validation return vector.")
+    returns = np.asarray(json.loads(raw_json), dtype=float)
+    if returns.ndim != 1 or len(returns) == 0 or not np.isfinite(returns).all():
+        raise ValueError(f"Trial '{run_id}' has invalid validation returns.")
+    stamps_ns = None
+    parquet_path = trial.get("returns_parquet_path") or ""
+    if parquet_path:
+        from warden_evidence.return_artifacts import read_return_stream
+
+        stream = read_return_stream(
+            Path(parquet_path),
+            reg.db_path.parent / "returns",
+            expected_sha256=(trial.get("returns_sha256") or None),
+        )
+        stamps_ns = stream.timestamps_ns
+        if stamps_ns is not None and len(stamps_ns) != len(returns):
+            raise ValueError(f"Trial '{run_id}' artifact timestamps disagree with recorded returns.")
+    if stamps_ns is not None:
+        from warden_evidence.selection_alignment import compound_by_utc_day
+
+        days, daily = compound_by_utc_day(stamps_ns, returns)
+        return days, daily
+    return None, returns
+
+
+def _align_sleeve_daily_streams(
+    streams_by_run: dict[str, tuple[np.ndarray | None, np.ndarray]],
+) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
+    from warden_evidence.selection_alignment import intersect_sorted
+
+    run_ids = sorted(streams_by_run)
+    has_days = [streams_by_run[rid][0] is not None for rid in run_ids]
+    if all(has_days):
+        shared = streams_by_run[run_ids[0]][0]
+        assert shared is not None
+        for rid in run_ids[1:]:
+            other_days = streams_by_run[rid][0]
+            assert other_days is not None
+            shared = intersect_sorted(shared, other_days)
+        if len(shared) < PORTFOLIO_MIN_OVERLAP_DAYS:
+            raise ValueError(
+                f"Insufficient overlapping UTC days across portfolio sleeves "
+                f"({len(shared)} < {PORTFOLIO_MIN_OVERLAP_DAYS})."
+            )
+        aligned = {}
+        for rid in run_ids:
+            days, daily = streams_by_run[rid]
+            assert days is not None
+            aligned[rid] = daily[np.searchsorted(days, shared)]
+        return shared, aligned
+    if any(has_days):
+        raise ValueError("Cannot align mixed timestamped and timestamp-less sleeve return streams.")
+    lengths = {len(streams_by_run[rid][1]) for rid in run_ids}
+    if len(lengths) != 1 or next(iter(lengths)) < PORTFOLIO_MIN_OVERLAP_DAYS:
+        raise ValueError(
+            f"Timestamp-less sleeve return streams must share equal length >= {PORTFOLIO_MIN_OVERLAP_DAYS}."
+        )
+    return None, {rid: streams_by_run[rid][1] for rid in run_ids}
+
+
+def _prepare_portfolio_qualification(
+    run_ids: Sequence[str],
+    runner: ExperimentRunner,
+    *,
+    weights: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Pre-holdout validation of constituent sleeves, orthogonality, and risk-parity weights."""
+    sorted_ids = _normalize_run_ids(run_ids)
+    prepared: dict[str, dict[str, Any]] = {}
+    seen_lineages: dict[str, str] = {}
+    streams: dict[str, tuple[np.ndarray | None, np.ndarray]] = {}
+    asset_classes: list[str] = []
+    leverage_caps: list[float] = []
+
+    for rid in sorted_ids:
+        prep = _prepare_qualification(rid, runner, allow_sleeve=True)
+        lid = prep["lineage_id"]
+        if lid in seen_lineages:
+            raise ValueError(
+                f"Portfolio sleeves '{seen_lineages[lid]}' and '{rid}' share lineage '{lid}'; "
+                "constituent sleeves must belong to distinct lineages."
+            )
+        seen_lineages[lid] = rid
+        prepared[rid] = prep
+        streams[rid] = _load_exploratory_daily_returns(prep["trial"], runner.registry)
+        asset_classes.append(str(prep["contract"].asset_class))
+        leverage_caps.append(float(prep["governance"].max_gross_leverage))
+
+    _, aligned_val = _align_sleeve_daily_streams(streams)
+    periods_per_year = (
+        365
+        if all(daily_periods_per_year(ac) == 365 for ac in asset_classes)
+        else 252
+    )
+    max_gross_weight = min(1.0, min(leverage_caps)) if leverage_caps else 1.0
+    risk_parity = compute_portfolio_risk_parity(
+        aligned_val,
+        periods_per_year=periods_per_year,
+        weights=weights,
+        max_gross_weight=max_gross_weight,
+    )
+    if float(risk_parity["val_portfolio_sharpe_daily"]) <= 0.0:
+        raise ValueError(
+            "Combined exploratory portfolio has non-positive validation Net Sharpe "
+            f"({risk_parity['val_portfolio_sharpe_daily']:.3f}); cannot qualify."
+        )
+    return {
+        "run_ids": sorted_ids,
+        "prepared": prepared,
+        "risk_parity": risk_parity,
+    }
+
+
+def describe_portfolio_batch(run_ids: Sequence[str], runner: ExperimentRunner) -> dict[str, Any]:
+    bundle = _prepare_portfolio_qualification(run_ids, runner)
+    return exposure.describe_portfolio(
+        runner.registry, bundle["prepared"], bundle["risk_parity"], runner.repo_root
+    )
+
+
+def authorize_portfolio_batch(
+    run_ids: Sequence[str],
+    runner: ExperimentRunner,
+    approval: dict[str, Any],
+    principal: str,
+    human_confirm_token: str,
+) -> dict[str, Any]:
+    _human_gate(human_confirm_token, "YES_AUTHORIZE_PORTFOLIO_BATCH")
+    bundle = _prepare_portfolio_qualification(run_ids, runner)
+    return exposure.authorize_portfolio(
+        runner.registry,
+        bundle["prepared"],
+        bundle["risk_parity"],
+        runner.repo_root,
+        approval,
+        principal,
+    )
+
+
+def qualify_portfolio(
+    run_ids: Sequence[str] | None,
+    human_confirm_token: str,
+    runner: ExperimentRunner,
+    *,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    """Human-only one-shot holdout qualification of a frozen multi-sleeve RG-08 portfolio batch."""
+    _human_gate(human_confirm_token, "YES_UNSEAL_HOLDOUT")
+    reg = runner.registry
+    resolved_ids = list(run_ids) if run_ids else []
+    if not resolved_ids:
+        if not batch_id:
+            raise ValueError(
+                "Portfolio qualification requires --run-ids and an authorized frozen --batch-id."
+            )
+        resolved_ids = exposure.portfolio_batch_run_ids(reg, batch_id)
+
+    bundle = _prepare_portfolio_qualification(resolved_ids, runner)
+    sorted_ids = bundle["run_ids"]
+    prepared = bundle["prepared"]
+    risk_parity = bundle["risk_parity"]
+
+    doc = exposure.claim_portfolio(reg, prepared, risk_parity, runner.repo_root, batch_id)
+    assert batch_id is not None
+    for sleeve_doc in doc["sleeves"]:
+        contract = prepared[sleeve_doc["run_id"]]["contract"]
+        h_path = runner.repo_root / contract.holdout_data_path
+        if not h_path.is_file():
+            raise FileNotFoundError(f"Holdout dataset not found at '{h_path}'.")
+    exposure.mark_portfolio_read(reg, batch_id, doc)
+
+    from warden_evidence.selection_alignment import intersect_sorted, utc_ns
+
+    root = reg.db_path.parent / "returns"
+    holdout_daily_streams: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    day_to_ns_merged: dict[Any, int] = {}
+    sleeve_results: dict[str, dict[str, Any]] = {}
+
+    for sleeve_doc in doc["sleeves"]:
+        rid = sleeve_doc["run_id"]
+        prep = prepared[rid]
+        contract, governance = prep["contract"], prep["governance"]
+        mod, protocol, params = prep["mod"], prep["protocol"], prep["params"]
+        policy_kw = prep["policy_kw"]
+        candidate, intent = prep["binding"]
+        cid = contract.contract_id
+        h_path = runner.repo_root / contract.holdout_data_path
+        resolution = intent["resolution"]
+        symbols = sorted(set(resolution["symbols"]) - set(resolution["symbols_to_drop"]))
+        refit_mode = governance.holdout_refit_mode if protocol == "causal_model" else None
+
+        try:
+            if h_path.resolve() != runner.repo_root.resolve() / contract.holdout_data_path:
+                raise exposure.ScopeIncident(f"Frozen holdout artifact path changed for '{cid}'")
+            holdout_res = resolve_dataset(contract, runner.repo_root, role="holdout")
+            if holdout_res.sha256 != sleeve_doc["scope"]["dataset_sha256"]:
+                raise exposure.ScopeIncident(f"Frozen holdout artifact digest changed for '{cid}'")
+            if not holdout_res.eligible_market:
+                raise ValueError(
+                    f"Holdout dataset for '{cid}' is not market-eligible: {holdout_res.reason}"
+                )
+            market = MarketDataGateway(runner.repo_root).load(
+                contract,
+                ROLE_HOLDOUT,
+                symbols,
+                resolution=holdout_res,
+                holdout_scope=sleeve_doc["scope"],
+            )
+        except exposure.ScopeIncident as exc:
+            exposure.record_portfolio_scope_incident(reg, batch_id, sorted_ids, str(exc))
+            raise
+
+        if set(market.assets) != set(symbols):
+            raise ValueError(f"Holdout evaluation universe differs from frozen intent for '{rid}'")
+        panel_df, ts, assets = market.panel, list(market.ts), list(market.assets)
+        execution_slice = market.eval_slice
+        tape = EvaluationKernel().run(
+            mod,
+            panel_df,
+            ts,
+            assets,
+            contract,
+            execution_slice,
+            params,
+            protocol=protocol,
+            policy=policy_kw,
+            allow_legacy_replay=False,
+            legacy_isolated=False,
+            refit_mode=refit_mode,
+        )
+        if code_closure(runner.repo_root, candidate.strategy_module)[0] != candidate.strategy_code_sha256:
+            raise ValueError(f"Frozen holdout candidate code changed for '{rid}'")
+
+        m = calculate_metrics_from_returns(
+            tape.gross_returns, tape.net_returns, tape.turnover, market.bars_per_year
+        )
+        clock_ns = utc_ns(ts[execution_slice])
+        days, daily_ret, day_map = _daily_stream_with_ns(tape.net_returns, clock_ns)
+        holdout_daily_streams[rid] = (days, daily_ret)
+        day_to_ns_merged.update(day_map)
+
+        art_path = root / cid / ".holdout" / batch_id / f"{rid}.parquet"
+        art_sha = incremental._publish(art_path, root, tape.net_returns, clock_ns)
+        sleeve_results[rid] = {
+            "run_id": rid,
+            "hypothesis_id": candidate.hypothesis_id,
+            "contract_id": cid,
+            "lineage_id": sleeve_doc["lineage"],
+            "stage3_verdict": sleeve_doc["verdict"],
+            "weight": float(sleeve_doc["weight"]),
+            "holdout_gross_sharpe": float(m["gross_sharpe"]),
+            "holdout_net_sharpe": float(m["net_sharpe"]),
+            "holdout_sha256": holdout_res.sha256,
+            "artifact_path": str(art_path.resolve()),
+            "artifact_sha256": art_sha,
+            "terminal_equity": float(tape.terminal_equity),
+            "engine_fills_count": len(tape.backtest_result.fills),
+            "engine_trades_count": len(tape.backtest_result.trades),
+            "holdout_refit_mode": refit_mode,
+            "holdout_warmup_rows": int(market.warmup_rows),
+            "holdout_eval_bars": int(market.eval_bars),
+            "holdout_model_refit": tape.model_refit,
+            "evidence_tier": governance.evidence_tier,
+        }
+
+    shared_days = holdout_daily_streams[sorted_ids[0]][0]
+    for rid in sorted_ids[1:]:
+        shared_days = intersect_sorted(shared_days, holdout_daily_streams[rid][0])
+    if len(shared_days) < PORTFOLIO_MIN_OVERLAP_DAYS:
+        raise ValueError(
+            f"Insufficient overlapping holdout UTC days across portfolio sleeves "
+            f"({len(shared_days)} < {PORTFOLIO_MIN_OVERLAP_DAYS})."
+        )
+    aligned_holdout = {
+        rid: holdout_daily_streams[rid][1][np.searchsorted(holdout_daily_streams[rid][0], shared_days)]
+        for rid in sorted_ids
+    }
+    shared_day_ns = np.asarray([day_to_ns_merged[d] for d in shared_days.tolist()], dtype=np.int64)
+
+    cap_reasons = [
+        prepared[rid]["governance"].promotion_cap_reason()
+        for rid in sorted_ids
+        if prepared[rid]["governance"].is_promotion_capped
+    ]
+    promotion_capped = bool(cap_reasons)
+    periods_per_year = int(doc["risk_parity"]["periods_per_year"])
+    val_port_sr = float(doc["risk_parity"]["val_portfolio_sharpe_daily"])
+
+    eval_out = evaluate_portfolio_holdout_v2(
+        aligned_holdout,
+        doc["weights"],
+        val_port_sr,
+        periods_per_year=periods_per_year,
+        sr_floor=HOLDOUT_SR_FLOOR,
+        ratio_floor=HOLDOUT_RATIO_FLOOR,
+        max_dd_cap=HOLDOUT_MAX_DD_CAP,
+        min_positive_sleeve_frac=PORTFOLIO_MIN_POSITIVE_SLEEVE_FRAC,
+        promotion_capped=promotion_capped,
+    )
+    if promotion_capped and eval_out["verdict"] == PROMOTED:
+        raise RuntimeError(
+            "evidence-tier cap violated: a capped portfolio tier may never be recorded as promoted"
+        )
+
+    for rid in sorted_ids:
+        s_stat = eval_out["sleeve_stats"][rid]
+        sleeve_results[rid].update(
+            holdout_net_sharpe_daily=float(s_stat["holdout_net_sharpe_daily"]),
+            holdout_max_dd_pct=float(s_stat["holdout_max_dd_pct"]),
+            holdout_positive=bool(s_stat["positive"]),
+        )
+
+    port_path = root / "PORTFOLIO" / ".holdout" / batch_id / "portfolio.parquet"
+    port_sha = incremental._publish(port_path, root, eval_out["portfolio_daily_returns"], shared_day_ns)
+
+    verdict = eval_out["verdict"]
+    result: dict[str, Any] = {
+        "portfolio_batch_id": batch_id,
+        "run_ids": sorted_ids,
+        "weights": doc["weights"],
+        "risk_parity": doc["risk_parity"],
+        "val_portfolio_sharpe_daily": val_port_sr,
+        "holdout_net_sharpe": eval_out["holdout_net_sharpe_daily"],
+        "holdout_net_sharpe_daily": eval_out["holdout_net_sharpe_daily"],
+        "holdout_max_dd_pct": eval_out["holdout_max_dd_pct"],
+        "val_to_holdout_ratio": eval_out["val_to_holdout_ratio"],
+        "holdout_shared_days": eval_out["holdout_shared_days"],
+        "periods_per_year": periods_per_year,
+        "sleeve_count": len(sorted_ids),
+        "positive_sleeve_count": eval_out["positive_sleeve_count"],
+        "positive_sleeve_frac": eval_out["positive_sleeve_frac"],
+        "checks": eval_out["checks"],
+        "failed_checks": eval_out["failed_checks"],
+        "numeric_pass": eval_out["numeric_pass"],
+        "promotion_capped": promotion_capped,
+        "promotion_cap_reasons": cap_reasons,
+        "promoted": eval_out["promoted"],
+        "verdict": verdict,
+        "scientific_disposition": "QUALIFIED" if eval_out["numeric_pass"] else "REJECTED",
+        "sleeves": sleeve_results,
+        "artifacts": {
+            "portfolio_path": str(port_path.resolve()),
+            "portfolio_sha256": port_sha,
+            "sleeves": {
+                rid: {
+                    "path": sleeve_results[rid]["artifact_path"],
+                    "sha256": sleeve_results[rid]["artifact_sha256"],
+                }
+                for rid in sorted_ids
+            },
+        },
+    }
+
+    now = time.time()
+    with reg._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        exposure.finalize_portfolio(conn, batch_id, result)
+        for sleeve_doc in doc["sleeves"]:
+            rid = sleeve_doc["run_id"]
+            s_res = sleeve_results[rid]
+            qual_id = f"QUAL-PORT-{batch_id[:12]}-{rid}"
+            conn.execute(
+                "INSERT INTO qualifications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    qual_id,
+                    rid,
+                    s_res["contract_id"],
+                    s_res["hypothesis_id"],
+                    sleeve_doc["lineage"],
+                    s_res["holdout_gross_sharpe"],
+                    s_res["holdout_net_sharpe_daily"],
+                    s_res["holdout_max_dd_pct"],
+                    eval_out["val_to_holdout_ratio"],
+                    "HUMAN_OPERATOR",
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE hypotheses SET status = ? WHERE hypothesis_id = ?",
+                (verdict, s_res["hypothesis_id"]),
+            )
+            updated = conn.execute(
+                "UPDATE holdout_claims SET state=?,finalized_at=? "
+                "WHERE lineage_id=? AND run_id=? AND state='READ_STARTED'",
+                (verdict, now, sleeve_doc["lineage"], rid),
+            ).rowcount
+            if updated != 1:
+                raise ValueError(f"Missing matching holdout read-start for sleeve '{rid}'")
     return result

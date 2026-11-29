@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 import yaml
 
+from warden.registry import SCHEMA_VERSION
 from warden.runner import ExperimentRunner
 
 
@@ -446,7 +447,7 @@ def test_v5_migration_preserves_historical_trial_and_receipt(tiny_repo):
         conn.execute("PRAGMA user_version=5")
     migrated = ResearchRegistry(f.registry.db_path)
     with sqlite3.connect(migrated.db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         for table, rows in snapshots.items():
             assert conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() == rows
     assert hashlib.sha256(artifact.read_bytes()).hexdigest() == before

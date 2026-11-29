@@ -38,6 +38,13 @@ CANDIDATE_VERDICTS = frozenset({
     PORTFOLIO_SLEEVE_CANDIDATE,
     OVERLAY_CANDIDATE,
 })
+# Track B sleeves (PORTFOLIO_SLEEVE_CANDIDATE) are never unsealed solo on holdout;
+# they must qualify as a frozen multi-sleeve RG-08 portfolio batch (M >= 3).
+SOLO_QUALIFIABLE_VERDICTS = frozenset({
+    "CANDIDATE_FOR_QUALIFICATION",
+    STANDALONE_CANDIDATE,
+    OVERLAY_CANDIDATE,
+})
 
 FREQUENCY_BAR_DURATION: dict[str, timedelta] = {
     "1m": timedelta(minutes=1),

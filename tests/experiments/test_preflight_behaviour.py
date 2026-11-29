@@ -112,3 +112,60 @@ def test_main_write_receipt_writes_pure_json_with_slice_sha(tmp_path: Path, monk
     assert receipt.is_file()
     parsed = json.loads(receipt.read_text(encoding="utf-8"))
     assert parsed == fake_report
+
+
+def _crypto_4h_contract():
+    from warden.contracts import EvaluationContract
+
+    val_start = datetime(2025, 1, 1, tzinfo=UTC)
+    return EvaluationContract(
+        contract_id="CRYPTO_PERPS_4H_V1",
+        asset_class="crypto_perps",
+        frequency="4h",
+        bars_per_year=2190,
+        exploratory_data_path="data/exploratory/crypto_perps_4h.parquet",
+        holdout_data_path="data/holdout/crypto_perps_4h.parquet",
+        train_start=val_start - timedelta(days=365),
+        val_start=val_start,
+        val_end=val_start + timedelta(days=181),
+        holdout_start=val_start + timedelta(days=181),
+        holdout_end=val_start + timedelta(days=365),
+        n_folds=4,
+        label_horizon_bars=2,
+        embargo_bars=1,
+        execution_delay_bars=1,
+        taker_fee_bps=4.0,
+        slippage_bps=2.0,
+        funding_bps_per_8h=1.0,
+        execution_mode="NEXT_BAR",
+    )
+
+
+def test_signal_topk_template_passes_synthetic_clock_on_crypto_perps_4h() -> None:
+    from warden.strategy_loader import load_module_from_path
+
+    mod = load_module_from_path(REPO_ROOT / "strategies" / "templates" / "signal_topk_template.py")
+    report = PREFLIGHT.check_synthetic_clock(
+        _crypto_4h_contract(),
+        mod,
+        {"lookback_bars": 42, "rebalance_cadence_bars": 18, "top_k": 2},
+    )
+    assert report["ok"] is True, report["detail"]
+    assert report["session_flatten_applicable"] is False
+    assert report["entries"] >= 1
+    assert report["max_gross"] <= 1.0
+
+
+def test_signal_event_template_passes_synthetic_clock_on_crypto_perps_4h() -> None:
+    from warden.strategy_loader import load_module_from_path
+
+    mod = load_module_from_path(REPO_ROOT / "strategies" / "templates" / "signal_event_template.py")
+    report = PREFLIGHT.check_synthetic_clock(
+        _crypto_4h_contract(),
+        mod,
+        {"clv_threshold": 0.85, "volume_ratio_threshold": 2.0, "volume_window_bars": 10, "hold_bars": 4, "weight": 0.20},
+    )
+    assert report["ok"] is True, report["detail"]
+    assert report["session_flatten_applicable"] is False
+    assert report["entries"] >= 1
+    assert report["max_gross"] <= 1.0

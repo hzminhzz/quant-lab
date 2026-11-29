@@ -11,5 +11,22 @@
   "holdout_path": "data/holdout/crypto_perps_30m.parquet",
   "holdout_sha256": "d11d0686bceebf70d1ce8b1f9b11e23112d20489804eff06a2e55293cf086e0e",
   "holdout_sealed_by": "root: install -o root -g trader -m 0640 (operator-delegated #87, 2026-11-24)",
-  "holdout_pinned_by": "agent:operator_87 \u2014 digest computed with hashlib.sha256 under principal delegation, no price or return statistic read"
+  "holdout_pinned_by": "agent:operator_87 \u2014 digest computed with hashlib.sha256 under principal delegation, no price or return statistic read",
+  "price_basis": "ohlcv_funding",
+  "coverage": {
+    "rows": 210048,
+    "assets": 8,
+    "min": "2024-01-01T00:00:00+00:00",
+    "max": "2025-06-30T23:30:00+00:00",
+    "per_asset": {
+      "ADAUSDT": 26256,
+      "AVAXUSDT": 26256,
+      "BNBUSDT": 26256,
+      "BTCUSDT": 26256,
+      "DOGEUSDT": 26256,
+      "ETHUSDT": 26256,
+      "SOLUSDT": 26256,
+      "XRPUSDT": 26256
+    }
+  }
 }

@@ -8,6 +8,8 @@ is never exposed.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -71,6 +73,8 @@ class MarketSnapshot:
     tier2_ready: bool = True
     selection_group_id: str = ""
     blocking_reasons: tuple[str, ...] = ()
+    price_basis: str = ""
+    assets: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-safe dictionary that excludes ``holdout_data_path``."""
@@ -90,6 +94,38 @@ def _safe_load_venue_policy(root: Path) -> VenuePolicy | None:
         return load_venue_policy(root)
     except VenuePolicyError:
         return None
+
+
+def _read_manifest_metadata(
+    root: Path, contract_id: str
+) -> tuple[bool, str, tuple[str, ...], bool]:
+    """Read #116 ``price_basis`` and ``coverage`` metadata from the dataset manifest."""
+    manifest_path = root / "contracts" / "datasets" / f"{contract_id}.json"
+    if not manifest_path.is_file():
+        return (False, "", (), True)
+    try:
+        record = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return (True, "", (), False)
+    if not isinstance(record, Mapping):
+        return (True, "", (), False)
+
+    dataset = record.get("dataset") if isinstance(record.get("dataset"), Mapping) else {}
+    coverage = record.get("coverage") if isinstance(record.get("coverage"), Mapping) else {}
+
+    raw_basis = record.get("price_basis") or dataset.get("price_basis")
+    price_basis = raw_basis.strip() if isinstance(raw_basis, str) and raw_basis.strip() else ""
+
+    raw_assets = dataset.get("assets")
+    assets_list: list[str] = []
+    if isinstance(raw_assets, list) and all(isinstance(a, str) for a in raw_assets):
+        assets_list = [str(a) for a in raw_assets if str(a).strip()]
+    elif isinstance(coverage.get("per_asset"), Mapping):
+        assets_list = [str(a) for a in coverage["per_asset"] if str(a).strip()]
+
+    first_bar = dataset.get("first_bar") or coverage.get("min")
+    has_valid = bool(price_basis and assets_list and isinstance(first_bar, str) and first_bar.strip())
+    return (True, price_basis, tuple(sorted(set(assets_list))), has_valid)
 
 
 def _resolve_capability(
@@ -143,6 +179,13 @@ def _build_snapshot(
     capability, tier1_ready, tier2_ready, selection_group_id, blocking_reasons = (
         _resolve_capability(contract, entry, archived, policy)
     )
+    manifest_exists, price_basis, assets, manifest_ready = _read_manifest_metadata(
+        root, contract.contract_id
+    )
+    if manifest_exists and not manifest_ready and capability != "CLOSED":
+        blocking_reasons = (*blocking_reasons, "manifest_missing_price_basis_or_coverage")
+        tier2_ready = False
+        capability = "TIER1_ONLY"
     exp_candidate = root / contract.exploratory_data_path
     exp_exists = exp_candidate.is_file()
     resolved_exp = str(exp_candidate.resolve()) if exp_exists else ""
@@ -169,6 +212,8 @@ def _build_snapshot(
         tier2_ready=tier2_ready,
         selection_group_id=selection_group_id,
         blocking_reasons=blocking_reasons,
+        price_basis=price_basis,
+        assets=assets,
     )
 
 

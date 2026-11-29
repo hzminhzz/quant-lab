@@ -61,11 +61,15 @@ def test_resolve_market_snapshot_success_and_error_paths() -> None:
     assert snap_perps_1h.capability == "TIER2_ADMITTED"
     assert snap_perps_1h.tier2_ready is True
     assert snap_perps_1h.selection_group_id == "LEGACY_CRYPTO_PERPS_1H"
+    assert snap_perps_1h.price_basis == "ohlcv_funding"
+    assert len(snap_perps_1h.assets) == 8
     assert snap_perps_1h.blocking_reasons == ()
 
     snap_fx = resolve_market_snapshot("fx/1d", ROOT)
     assert snap_fx.contract_id == "FX_MAJORS_1D_V2"
     assert snap_fx.selection_group_id == "LEGACY_FX_MAJORS_1D"
+    assert snap_fx.price_basis == "ohlcv"
+    assert snap_fx.capability == "TIER2_ADMITTED"
 
     snap_idx = resolve_market_snapshot("indices/1h", ROOT)
     assert snap_idx.contract_id == "INDICES_1H_V2"
@@ -78,6 +82,9 @@ def test_resolve_market_snapshot_success_and_error_paths() -> None:
 
     snap_es = resolve_market_snapshot("CME_ES_15M_SYNCSTER_V1", ROOT)
     assert snap_es.contract_id == "CME_ES_15M_SYNCSTER_V1"
+    assert snap_es.capability == "TIER1_ONLY"
+    assert snap_es.tier2_ready is False
+    assert "manifest_missing_price_basis_or_coverage" in snap_es.blocking_reasons
 
     with pytest.raises((ContractLifecycleBlocked, ArchivedContractRefused)):
         resolve_market_snapshot("CRYPTO_PERPS_1H_V1", ROOT)

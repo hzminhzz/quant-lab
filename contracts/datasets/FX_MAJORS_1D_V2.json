@@ -30,5 +30,6 @@
         "JPY"
       ]
     }
-  }
+  },
+  "price_basis": "ohlcv"
 }

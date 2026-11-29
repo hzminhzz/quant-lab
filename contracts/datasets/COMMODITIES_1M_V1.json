@@ -11,5 +11,15 @@
   "holdout_path": "data/holdout/commodities_1m.parquet",
   "holdout_sha256": "80a12e722c1f8eff25e45e0403d5215a63e36456f3b62fe694482d237d40762f",
   "holdout_sealed_by": "root: install -o root -g trader -m 0640 (operator-delegated #87, 2026-11-24)",
-  "holdout_pinned_by": "agent:operator_87 \u2014 digest computed with hashlib.sha256 under principal delegation, no price or return statistic read"
+  "holdout_pinned_by": "agent:operator_87 \u2014 digest computed with hashlib.sha256 under principal delegation, no price or return statistic read",
+  "price_basis": "ohlcv",
+  "coverage": {
+    "rows": 497180,
+    "assets": 1,
+    "min": "2024-01-01T23:00:00+00:00",
+    "max": "2025-06-30T23:59:00+00:00",
+    "per_asset": {
+      "CL": 497180
+    }
+  }
 }

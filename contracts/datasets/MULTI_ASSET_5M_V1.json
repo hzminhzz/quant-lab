@@ -9,5 +9,31 @@
   "pipeline": "scripts/salvage_multi_asset.py",
   "recorded_at": "2026-10-27T00:00:00+00:00",
   "recorded_by": "agent:af30-book-campaign",
-  "attestation": "Provenance is declared by the salvage pipeline that produced this file; the digest is verified independently against this manifest and the contract pin."
+  "attestation": "Provenance is declared by the salvage pipeline that produced this file; the digest is verified independently against this manifest and the contract pin.",
+  "price_basis": "ohlcv",
+  "coverage": {
+    "rows": 11873470,
+    "assets": 17,
+    "min": "2015-01-01T00:00:00+00:00",
+    "max": "2025-06-30T23:55:00+00:00",
+    "per_asset": {
+      "AUDUSD": 788532,
+      "CADJPY": 784795,
+      "CL": 716954,
+      "DAX": 646146,
+      "ES": 645888,
+      "EURUSD": 787472,
+      "EUSIDXEUR": 442904,
+      "GBPJPY": 784266,
+      "GBPUSD": 786312,
+      "HK33": 423645,
+      "NIKKEI225": 681243,
+      "NQ": 645888,
+      "USDCAD": 787814,
+      "USDCHF": 784341,
+      "USDJPY": 786495,
+      "XAGUSD": 712227,
+      "XAUUSD": 668548
+    }
+  }
 }

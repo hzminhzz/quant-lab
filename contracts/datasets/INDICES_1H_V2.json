@@ -9,5 +9,20 @@
   "pipeline": "scripts/salvage_multi_asset.py",
   "recorded_at": "2026-10-26T08:11:22+00:00",
   "recorded_by": "agent:issue-4-ticket-01",
-  "attestation": "Provenance is declared by the salvage pipeline that produced this file; the digest is verified independently against this manifest and the contract pin."
+  "attestation": "Provenance is declared by the salvage pipeline that produced this file; the digest is verified independently against this manifest and the contract pin.",
+  "price_basis": "ohlcv",
+  "coverage": {
+    "rows": 302036,
+    "assets": 6,
+    "min": "2015-01-01T00:00:00+00:00",
+    "max": "2025-06-30T23:00:00+00:00",
+    "per_asset": {
+      "DAX": 55812,
+      "ES": 55766,
+      "EUSIDXEUR": 37892,
+      "HK33": 38096,
+      "NIKKEI225": 58704,
+      "NQ": 55766
+    }
+  }
 }

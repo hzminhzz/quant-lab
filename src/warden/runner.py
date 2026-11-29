@@ -777,19 +777,22 @@ class ExperimentRunner:
         from warden_evidence.feature_cache import verified_feature_evidence
         spec = load_experiment_spec(path)
         contract = self.resolve_contract(spec.contract_id)
-        params = spec.parameters
-        strat_module = normalise_module(spec.strategy_module)
-        mod = load_module_from_path(self.repo_root / strat_module)
         hyp_status = "ACTIVE"
         hyp_id = spec.hypothesis_id
         if hyp_id and self.registry.db_path.is_file():
             with self.registry._connect() as conn:
                 row = conn.execute(
-                    "SELECT status FROM hypotheses WHERE hypothesis_id=?",
+                    "SELECT status, contract_id FROM hypotheses WHERE hypothesis_id=?",
                     (hyp_id,),
                 ).fetchone()
-                if row:
-                    hyp_status = str(row[0])
+            if not row or row[1] != spec.contract_id or row[1] != contract.contract_id:
+                raise ValueError(
+                    f"Cannot bind causal proof to an unregistered/mismatched hypothesis '{hyp_id}'"
+                )
+            hyp_status = str(row[0])
+        params = spec.parameters
+        strat_module = normalise_module(spec.strategy_module)
+        mod = load_module_from_path(self.repo_root / strat_module)
         family = spec.strategy_family if "strategy_family" in spec.model_fields_set else None
         protocol = enforce_active_strategy_protocol(
             mod,

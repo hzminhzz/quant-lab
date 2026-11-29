@@ -14,6 +14,12 @@ are development/fixture interfaces, not permission to mutate canonical state. Se
 For a whole research objective, use [STAGE3_CAMPAIGN_PROMPT.md](STAGE3_CAMPAIGN_PROMPT.md).
 Current scope and receipts remain authoritative across sessions.
 
+## Quick-Start Data & Compute Contract
+
+1. **Discover open datasets & policy admission in one command:** `uv run --frozen warden data catalog --open --json` (check `capability: "TIER2_ADMITTED"`, `tier2_ready: true`, `selection_group_id`, and `blocking_reasons`). Never assume legacy contracts from old notes work; resolve any specific target via `uv run --frozen warden data catalog --resolve <market|contract_id> --json`.
+2. **Tier-1 exploratory compute (`scripts/compute_runner.py`):** pass `"market": "<asset_class>/<frequency>"` or `"contract": "<CONTRACT_ID>"` with `"dataset_slices": []` in `JobSpec` (default backend: Colab `--high-mem`; `--backend local` for fast small checks). Slices are auto-resolved from `MarketSnapshot` and verified against `data_snapshot_sha256`.
+3. **Tier-2 Warden registration & screening:** `register-hypothesis` → `verify` → `approve-research-intent --auto-exploratory` → `record-conformance --auto-exploratory` → `screen --json` → `backtest --json` → `audit-check` (holdout unsealing stays strictly human-only).
+
 ## Intake and admission (#109 / #119)
 
 Use [.workspace/templates/hypothesis.md](.workspace/templates/hypothesis.md) for
@@ -24,7 +30,7 @@ actual Warden admission, not a completed Markdown checklist, authorize evaluatio
 |---|---|---|---|
 | 0 | Scope and gate check | actual checkout/ledger/authority, then `uv run warden check-worktree` | integrity required for affected scientific commands; on mismatch diagnose and prepare the precise approval packet while continuing eligible engineering work |
 | 1 | Term sheet | original source, prior-art/lessons search, draft hypothesis, semantic DataRequirement | every material rule is sourced or an explicit proposed choice; novelty, timing, capacity, purpose, evaluation and bounded search are resolved |
-| 2 | Resolve | `uv run warden resolve-data --requirement requirement.yaml --json`; see [DataRequirement](docs/DATA-REQUIREMENT.md) | reusable signed contract or properly compiled sandbox, matching dataset identity, declared universe and clock; run `uv run python scripts/preflight_thesis.py --contract <CONTRACT_ID>` for the read-only state card (0 proceed, 2 human re-sign, 3 stop) |
+| 2 | Resolve | `uv run --frozen warden data catalog --open --json` or `uv run --frozen warden data catalog --resolve <selector> --json`; fallback/requirement details via `uv run warden resolve-data --requirement requirement.yaml --json` ([DataRequirement](docs/DATA-REQUIREMENT.md)) | reusable signed contract (`capability: "TIER2_ADMITTED"`, `tier2_ready: true`) or properly compiled sandbox, matching dataset identity, declared universe and clock; run `uv run python scripts/preflight_thesis.py --contract <CONTRACT_ID>` for the read-only state card (0 proceed, 2 human re-sign, 3 stop) |
 | 3 | Register and approve intent | `uv run warden register-hypothesis .workspace/hypotheses/<ID>.md --json`; RG-05 principal approval below | approved digest binds the complete term sheet, registered hypothesis, data, evaluation, allowed revisions and benchmark when required, before candidate code or outcomes |
 | 4 | Implement and review | native causal protocol, experiment YAML, `warden describe-candidate`, independent conformance and principal recording | exact candidate binding reviewed and recorded as PASS; `warden verify` passes sampled causality checks |
 | 5 | Screen | `uv run warden screen <spec> --json` | family gate passes or failure is recorded; frozen candidate admitted before scoring |

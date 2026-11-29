@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -144,11 +145,17 @@ class JobSpec:
     code_paths: list[str]
     dataset_slices: list[DatasetSliceSpec]
     output_dir: str
+    market: str | None = None
+    contract: str | None = None
     gpu: str | None = None
     high_mem: bool = DEFAULT_HIGH_MEM
     session_pool: str | None = None
     timeout_s: int = 600
     pip_packages: list[str] = dataclasses.field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if (self.market or "").strip() and (self.contract or "").strip():
+            raise ValueError("JOBSPEC_CONFLICT: specify either 'market' or 'contract', not both")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> JobSpec:
@@ -158,6 +165,8 @@ class JobSpec:
             code_paths=[str(x) for x in data.get("code_paths", [])],
             dataset_slices=[DatasetSliceSpec.from_dict(s) for s in data.get("dataset_slices", [])],
             output_dir=str(data["output_dir"]),
+            market=str(data["market"]) if data.get("market") is not None else None,
+            contract=str(data["contract"]) if data.get("contract") is not None else None,
             gpu=data.get("gpu"),
             high_mem=bool(data.get("high_mem", DEFAULT_HIGH_MEM)),
             session_pool=data.get("session_pool"),
@@ -168,6 +177,38 @@ class JobSpec:
     @classmethod
     def from_json(cls, path: Path) -> JobSpec:
         return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _resolve_job_slices(spec: JobSpec, repo_root: Path) -> list[DatasetSliceSpec]:
+    """Resolve explicit dataset_slices plus any ``market`` or ``contract`` MarketSnapshot."""
+    slices = list(spec.dataset_slices)
+    selector = (spec.market or spec.contract or "").strip()
+    if not selector:
+        return slices
+
+    try:
+        from warden.snapshot import resolve_market_snapshot
+    except ModuleNotFoundError:
+        src_dir = str((repo_root / "src").resolve())
+        if src_dir not in sys.path:
+            sys.path.insert(0, src_dir)
+        from warden.snapshot import resolve_market_snapshot
+
+    snap = resolve_market_snapshot(selector, repo_root=repo_root)
+    source_path = (repo_root / snap.exploratory_data_path).resolve()
+    _assert_safe_path(source_path, role=f"snapshot:{snap.contract_id}")
+    if not source_path.is_file():
+        raise FileNotFoundError(f"SNAPSHOT_DATA_MISSING:{snap.contract_id}:{source_path}")
+    if snap.data_snapshot_sha256:
+        actual = _sha256_file(source_path)
+        if actual != snap.data_snapshot_sha256:
+            raise ValueError(
+                f"SNAPSHOT_SHA256_MISMATCH:{snap.contract_id}:expected={snap.data_snapshot_sha256},got={actual}"
+            )
+
+    if snap.contract_id not in {s.dataset_id for s in slices}:
+        slices.append(DatasetSliceSpec(dataset_id=snap.contract_id, source_path=source_path))
+    return slices
 
 
 @dataclasses.dataclass
@@ -237,6 +278,7 @@ class LocalRunner:
 
     def run(self, spec: JobSpec) -> RunResult:
         t0 = time.monotonic()
+        resolved_slices = _resolve_job_slices(spec, self.repo_root)
         out_dir = Path(spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -244,7 +286,7 @@ class LocalRunner:
             slices_root = Path(tmp) / "slices"
             slices_root.mkdir(parents=True, exist_ok=True)
             t_data0 = time.monotonic()
-            _, slice_digests = _stage_slices_locally(spec.dataset_slices, slices_root)
+            _, slice_digests = _stage_slices_locally(resolved_slices, slices_root)
             t_data_s = time.monotonic() - t_data0
 
             env = os.environ.copy()
@@ -504,9 +546,11 @@ class ColabRunner:
 
     def run(self, spec: JobSpec) -> RunResult:
         t0 = time.monotonic()
-        out_dir = Path(spec.output_dir).resolve()
+        resolved_slices = _resolve_job_slices(spec, self.repo_root)
+        effective_spec = dataclasses.replace(spec, dataset_slices=resolved_slices)
+        out_dir = Path(effective_spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
-        safe_job = _sanitize_name(spec.job_id)
+        safe_job = _sanitize_name(effective_spec.job_id)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-colab-{safe_job}-") as tmp_str:
             tmp = Path(tmp_str)
@@ -534,13 +578,13 @@ class ColabRunner:
                 t_data0 = time.monotonic()
                 cached = self._remote_cached_digests(cfg_path, session, spec.job_id) if reused else {}
                 slices_to_pack: list[DatasetSliceSpec] = []
-                for s in spec.dataset_slices:
+                for s in effective_spec.dataset_slices:
                     mf = build_slice_manifest(s)
                     if cached.get(s.dataset_id) != mf["slice_sha256"]:
                         slices_to_pack.append(s)
 
                 bundle_path = tmp / f"job_{safe_job}.tar.gz"
-                all_manifests, slice_digests = self._build_bundle(spec, slices_to_pack, bundle_path)
+                all_manifests, slice_digests = self._build_bundle(effective_spec, slices_to_pack, bundle_path)
                 remote_bundle = f"/content/job_{safe_job}.tar.gz"
                 self._run_cli(cfg_path, ["upload", "-s", session, str(bundle_path), remote_bundle], timeout_s=180)
                 t_data_s = time.monotonic() - t_data0

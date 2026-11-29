@@ -75,6 +75,7 @@ class MarketSnapshot:
     blocking_reasons: tuple[str, ...] = ()
     price_basis: str = ""
     assets: tuple[str, ...] = ()
+    instrument_semantics: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-safe dictionary that excludes ``holdout_data_path``."""
@@ -98,23 +99,26 @@ def _safe_load_venue_policy(root: Path) -> VenuePolicy | None:
 
 def _read_manifest_metadata(
     root: Path, contract_id: str
-) -> tuple[bool, str, tuple[str, ...], bool]:
-    """Read #116 ``price_basis`` and ``coverage`` metadata from the dataset manifest."""
+) -> tuple[bool, str, tuple[str, ...], str, bool]:
+    """Read #116 ``price_basis``, ``instrument_semantics``, and ``coverage`` metadata."""
     manifest_path = root / "contracts" / "datasets" / f"{contract_id}.json"
     if not manifest_path.is_file():
-        return (False, "", (), True)
+        return (False, "", (), "", True)
     try:
         record = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return (True, "", (), False)
+        return (True, "", (), "", False)
     if not isinstance(record, Mapping):
-        return (True, "", (), False)
+        return (True, "", (), "", False)
 
     dataset = record.get("dataset") if isinstance(record.get("dataset"), Mapping) else {}
     coverage = record.get("coverage") if isinstance(record.get("coverage"), Mapping) else {}
 
     raw_basis = record.get("price_basis") or dataset.get("price_basis")
     price_basis = raw_basis.strip() if isinstance(raw_basis, str) and raw_basis.strip() else ""
+
+    raw_sem = record.get("instrument_semantics") or dataset.get("instrument_semantics")
+    instrument_semantics = raw_sem.strip() if isinstance(raw_sem, str) and raw_sem.strip() else ""
 
     raw_assets = dataset.get("assets")
     assets_list: list[str] = []
@@ -125,7 +129,7 @@ def _read_manifest_metadata(
 
     first_bar = dataset.get("first_bar") or coverage.get("min")
     has_valid = bool(price_basis and assets_list and isinstance(first_bar, str) and first_bar.strip())
-    return (True, price_basis, tuple(sorted(set(assets_list))), has_valid)
+    return (True, price_basis, tuple(sorted(set(assets_list))), instrument_semantics, has_valid)
 
 
 def _resolve_capability(
@@ -179,8 +183,8 @@ def _build_snapshot(
     capability, tier1_ready, tier2_ready, selection_group_id, blocking_reasons = (
         _resolve_capability(contract, entry, archived, policy)
     )
-    manifest_exists, price_basis, assets, manifest_ready = _read_manifest_metadata(
-        root, contract.contract_id
+    manifest_exists, price_basis, assets, instrument_semantics, manifest_ready = (
+        _read_manifest_metadata(root, contract.contract_id)
     )
     if manifest_exists and not manifest_ready and capability != "CLOSED":
         blocking_reasons = (*blocking_reasons, "manifest_missing_price_basis_or_coverage")
@@ -214,6 +218,7 @@ def _build_snapshot(
         blocking_reasons=blocking_reasons,
         price_basis=price_basis,
         assets=assets,
+        instrument_semantics=instrument_semantics,
     )
 
 

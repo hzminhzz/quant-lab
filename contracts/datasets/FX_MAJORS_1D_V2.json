@@ -31,5 +31,6 @@
       ]
     }
   },
-  "price_basis": "ohlcv"
+  "price_basis": "ohlcv",
+  "instrument_semantics": "spot_fx"
 }

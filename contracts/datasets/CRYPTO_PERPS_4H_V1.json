@@ -28,5 +28,6 @@
       "SOLUSDT": 3282,
       "XRPUSDT": 3282
     }
-  }
+  },
+  "instrument_semantics": "perpetual"
 }

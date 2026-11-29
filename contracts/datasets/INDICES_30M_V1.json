@@ -26,5 +26,6 @@
       "NIKKEI225": 114986,
       "NQ": 109100
     }
-  }
+  },
+  "instrument_semantics": "index_cfd"
 }

@@ -54,6 +54,7 @@ def test_resolve_market_snapshot_success_and_error_paths() -> None:
     assert snap_perps.tier1_ready is True
     assert snap_perps.tier2_ready is True
     assert snap_perps.selection_group_id == "LEGACY_CRYPTO_PERPS_1H"
+    assert snap_perps.instrument_semantics == "perpetual"
     assert snap_perps.blocking_reasons == ()
 
     snap_perps_1h = resolve_market_snapshot("crypto_perps/1h", ROOT)
@@ -62,6 +63,7 @@ def test_resolve_market_snapshot_success_and_error_paths() -> None:
     assert snap_perps_1h.tier2_ready is True
     assert snap_perps_1h.selection_group_id == "LEGACY_CRYPTO_PERPS_1H"
     assert snap_perps_1h.price_basis == "ohlcv_funding"
+    assert snap_perps_1h.instrument_semantics == "perpetual"
     assert len(snap_perps_1h.assets) == 8
     assert snap_perps_1h.blocking_reasons == ()
 
@@ -69,6 +71,7 @@ def test_resolve_market_snapshot_success_and_error_paths() -> None:
     assert snap_fx.contract_id == "FX_MAJORS_1D_V2"
     assert snap_fx.selection_group_id == "LEGACY_FX_MAJORS_1D"
     assert snap_fx.price_basis == "ohlcv"
+    assert snap_fx.instrument_semantics == "spot_fx"
     assert snap_fx.capability == "TIER2_ADMITTED"
 
     snap_idx = resolve_market_snapshot("indices/1h", ROOT)

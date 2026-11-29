@@ -1,0 +1,25 @@
+# Owner-approved restricted index intraday research policy (R03).
+# Exact bytes are pinned by contracts/policy/venue_policy.approval.json; install and verify
+# through the trusted appliance lifecycle. Covers only indices/intraday: no other asset
+# class or cadence is mapped, and an unmapped domain refuses a new contract.
+version: 1
+train_start: '2018-01-01T00:00:00Z'
+val_start: '2023-01-01T00:00:00Z'
+val_end: '2025-07-01T00:00:00Z'
+holdout_start: '2025-07-01T00:00:00Z'
+holdout_end: '2026-01-01T00:00:00Z'
+asset_classes:
+  indices:
+    taker_fee_bps: 0.5
+    slippage_bps: 1.5
+    funding_bps_per_8h: 0.0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    # The committed Dukascopy index-minute generation quotes a flat price with zero
+    # provider volume on closed-market minutes. Retaining those observations is the honest
+    # record; the compiler still refuses any non-flat zero-volume bar, any other generation,
+    # and every structural gate above them.
+    flat_zero_volume_generations:
+      index_minute_ES: '37bfa4bdc0dff33d515a91739ae5d8bab71a237f5727d5518703edcd116d3ef1'
+    selection_groups:
+      intraday: LEGACY_INDICES_1H

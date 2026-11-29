@@ -37,7 +37,16 @@ HEX = re.compile(r"^[a-f0-9]{64}$")
 REQUIRED_CHECKS = ("full-suite", "protected-inventory", "ast-boundaries",
                    "source-integrity", "environment-integrity", "environment-preflight",
                    "collection-inventory", "stage1-performance-witness", "cache-performance-witness", "fast-source-checks")
-BINDINGS = ("registry", "data/exploratory", "cache", ".workspace/hypotheses")
+BINDINGS = ("registry", "data/exploratory", "cache", ".workspace/hypotheses", "contracts/sandbox")
+
+
+def _bindings(manifest):
+    # Older releases included the sandbox README/placeholder in frozen source.
+    # They retain their original binding contract; new releases bind generated
+    # sandbox metadata to the same canonical state as exploratory Parquet.
+    if any(name.startswith("contracts/sandbox/") for name in manifest["inventory"]):
+        return BINDINGS[:-1]
+    return BINDINGS
 
 
 def _json(path):
@@ -155,7 +164,7 @@ class Appliance:
                 _command(["git", "read-tree", "-mu", "HEAD"], cwd=runtime)
                 for name in manifest["inventory"]:
                     (runtime / name).chmod(0o555 if manifest["inventory"][name]["executable"] else 0o444)
-                for name in BINDINGS:
+                for name in _bindings(manifest):
                     target, link = canonical / name, runtime / name
                     target.mkdir(parents=True, exist_ok=True)
                     link.parent.mkdir(parents=True, exist_ok=True)
@@ -283,7 +292,7 @@ class Appliance:
     def _check_runtime(self, release):
         root, candidate = self.runtime(release), self.home / "releases" / release
         manifest = verify_materialization(candidate, root)
-        for name in BINDINGS:
+        for name in _bindings(manifest):
             link = root / name
             if not link.is_symlink() or os.readlink(link) != str((self.canonical / name).resolve()):
                 raise ValueError("runtime state binding drift: " + name)

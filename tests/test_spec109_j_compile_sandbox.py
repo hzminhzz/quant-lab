@@ -292,6 +292,47 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("mode", ["strict", "matching", "mismatched", "nonflat"])
+def test_flat_zero_volume_requires_exact_generation_policy(workspace, monkeypatch, mode) -> None:
+    from warden_evidence.dataset_builder.quality import QualityGateError
+
+    repo, lake = workspace
+    key = "forex_minute_EURUSD"
+    path = next((lake / key).rglob("*.parquet"))
+    raw = pl.read_parquet(path)
+    selected = pl.int_range(pl.len()) == 60
+    edits = [pl.when(selected).then(0.0).otherwise(pl.col("volume")).alias("volume")]
+    if mode != "nonflat":
+        edits.extend(pl.when(selected).then(pl.col("close")).otherwise(pl.col(name)).alias(name)
+                     for name in ("open", "high", "low"))
+    raw.with_columns(edits).write_parquet(path)
+    commit_fixture(lake)
+    catalog = json.loads((lake / ".catalog/research-dataset-catalog.json").read_text())
+    generation = next(e["generation"]["generation_identity"] for e in catalog["entries"]
+                      if e["dataset_key"] == key)
+    if mode != "strict":
+        digest = "0" * 64 if mode == "mismatched" else generation
+        _policy(repo, monkeypatch, POLICY.replace(
+            "    selection_groups:\n      intraday: TEST_FX_INTRADAY",
+            f"    flat_zero_volume_generations:\n      {key}: '{digest}'\n"
+            "    selection_groups:\n      intraday: TEST_FX_INTRADAY",
+            1,
+        ))
+    if mode == "matching":
+        artifact = _compile(repo, lake)
+        manifest = json.loads((repo / artifact.manifest_path).read_text())
+        gate = manifest["quality_gate_report"]
+        assert gate["zero_volume"] == {"zero_volume_rows": 1, "allowed": True}
+        assert gate["rows"]["dropped_by_filters"] == 0
+        assert gate["rows"]["unexplained"] == 0
+    else:
+        error = CompileRefused if mode == "nonflat" else QualityGateError
+        message = "non-flat zero-volume" if mode == "nonflat" else "zero-volume rows"
+        with pytest.raises(error, match=message):
+            _compile(repo, lake)
+        assert not list((repo / "data").rglob("*.parquet"))
+
+
 def test_compile_writes_one_parquet_one_contract_and_one_manifest(workspace) -> None:
     repo, lake = workspace
     artifact = _compile(repo, lake)

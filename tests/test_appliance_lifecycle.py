@@ -75,7 +75,7 @@ def installed(tmp_path, request):
     for name in ("data/exploratory", "cache", ".workspace/hypotheses"):
         (canonical / name).mkdir(parents=True, exist_ok=True)
     candidate = build_candidate(source, tmp_path / "candidates", ledger_min=SCHEMA_VERSION,
-                                ledger_max=SCHEMA_VERSION)
+                                ledger_max=SCHEMA_VERSION, allow_unverified_behaviour=True)
     python = Path(sys.executable)
     if getattr(request, "param", False):
         python = fixture_python(tmp_path / "environment")
@@ -106,6 +106,40 @@ def test_verified_migration_and_actual_runtime_preserve_history(installed):
     assert observed["module_root"] == str(appliance.runtime(release) / "src")
     assert observed["authority_model"] == "trusted-research-appliance"
     assert observed["scientific_authority"] is False
+    sandbox = appliance.runtime(release) / "contracts/sandbox"
+    assert sandbox.is_symlink()
+    # A compiler publication is canonical mutable state, not a release edit.
+    artifact = sandbox / "sandbox_fixture.yaml"
+    artifact.write_text("contract_id: SANDBOX_FIXTURE\n")
+    assert (appliance.canonical / "contracts/sandbox" / artifact.name).read_bytes() == artifact.read_bytes()
+    assert appliance.observe()["healthy"] is True
+    runtime = appliance.runtime(release)
+    # Native builder must write only to the actual canonical output bindings,
+    # without loosening raw-input containment or accepting nested symlinks.
+    (appliance.canonical / "contracts/sandbox/escape").symlink_to(appliance.home)
+    output_check = subprocess.run(
+        [str(appliance._python(release)), "-B", "-c", """
+from pathlib import Path, PurePosixPath
+from warden_evidence.dataset_builder.containment import (
+    assert_directory_contained, contained_join, SourceContainmentError,
+)
+import sys
+canonical = Path(sys.argv[1])
+for name in ("data/exploratory/sandbox", "contracts/sandbox/datasets"):
+    rel = PurePosixPath(name)
+    assert assert_directory_contained(Path.cwd(), rel, role="output") == canonical / rel
+for fn, name in ((assert_directory_contained, "contracts/sandbox/escape"),
+                 (contained_join, "data/exploratory/sandbox"),
+                 (assert_directory_contained, "contracts/sandbox/holdout")):
+    try:
+        fn(Path.cwd(), PurePosixPath(name), role="fixture")
+    except SourceContainmentError:
+        pass
+    else:
+        raise AssertionError("unsafe path accepted: " + name)
+""", str(appliance.canonical)], cwd=runtime, env=appliance._env(runtime),
+        capture_output=True, text=True, check=False, timeout=60)
+    assert output_check.returncode == 0, output_check.stderr
     assert history(db) == before
     assert appliance.transition(release, request_id="first") == result
     assert [e["kind"] for e in appliance.history()].count("transition-intent") == 1
@@ -220,7 +254,7 @@ def test_each_release_keeps_its_verified_environment_for_recovery(installed):
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
                     "commit", "-qm", "fixture second release"], cwd=source, check=True)
     candidate = build_candidate(source, appliance.home.parent / "candidates",
-                                ledger_min=SCHEMA_VERSION, ledger_max=SCHEMA_VERSION)
+                                ledger_min=SCHEMA_VERSION, ledger_max=SCHEMA_VERSION, allow_unverified_behaviour=True)
     python = fixture_python(appliance.home.parent / "next-environment")
     Appliance.install(home=appliance.home, source=source, candidate=Path(candidate["path"]),
                       canonical=appliance.canonical, python=python, writer_units=[])
@@ -304,7 +338,7 @@ def test_halt_and_reactivation_keep_newly_accrued_evidence(installed):
     assert appliance.observe()["healthy"] is False
     source = appliance.home.parent / "source"
     incompatible = build_candidate(source, appliance.home.parent / "candidates",
-                                   ledger_min=SCHEMA_VERSION - 1, ledger_max=SCHEMA_VERSION - 1)
+                                   ledger_min=SCHEMA_VERSION - 1, ledger_max=SCHEMA_VERSION - 1, allow_unverified_behaviour=True)
     Appliance.install(home=appliance.home, source=source, candidate=Path(incompatible["path"]),
                       canonical=appliance.canonical, python=appliance.python, writer_units=[])
     assert appliance.verify(incompatible["release_id"])["ok"]

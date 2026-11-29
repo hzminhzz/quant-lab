@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.conftest import FLAT_MODULE, write_fixture_checksums
+from tests.conftest import FLAT_MODULE, write_behaviour_receipt, write_fixture_checksums
 from warden import cli
 from warden.contracts import HypothesisSpec
 from warden.lease import mutation_lease
@@ -103,6 +103,8 @@ def _write_spec_yaml(
         ),
         encoding="utf-8",
     )
+    # Admission is fail-closed, including in the subprocess paths exercised here.
+    write_behaviour_receipt(spec_path, repo / module_rel)
     return spec_path
 
 
@@ -149,6 +151,8 @@ def test_installed_advance_without_pythonpath(tiny_repo) -> None:
         module_rel="strategies/tiny.py",
     )
     (repo / "strategies" / "tiny.py").write_text(FLAT_MODULE, encoding="utf-8")
+    # The module is written after the spec above, so the receipt is bound here, not inside the helper.
+    write_behaviour_receipt(spec_path, repo / "strategies" / "tiny.py")
     # Installed subprocess uses the real RG-05 gate; no in-process policy double.
     from tests.test_rg05_research_intent import approve, review
 

@@ -43,6 +43,7 @@ PROTECTED_FILES = (
     # parity with the integrity manifest's protected set instead of widening the globs.
     "contracts/lifecycle/contract_lifecycle.json",
     "contracts/policy/venue_policy.yaml",
+    "contracts/policy/venue_policy.approval.json",
 )
 PROTECTED_DIR_PREFIXES = ("src/warden/", "src/warden_ops/", "src/warden_evidence/", "contracts/")
 TRUST_FILES = (MANIFEST_FILE, "pyproject.toml", "uv.lock")

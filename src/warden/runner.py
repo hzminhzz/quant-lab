@@ -8,7 +8,8 @@ import json
 import math
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass, replace as dc_replace
+from dataclasses import dataclass
+from dataclasses import replace as dc_replace
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import numpy as np
 import polars as pl
 
 from warden import incremental
+from warden.behaviour_gate import require_behaviour_receipt
 from warden.candidate_admission import freeze_candidate
 from warden.codeid import code_closure
 from warden.contract_source import load_active_contract, load_recorded_contract
@@ -502,16 +504,28 @@ class _PreparedExperiment:
 
 
 class ExperimentRunner:
+    #: Admission evidence is required unless a caller explicitly waives it. The synthetic test suite
+    #: flips this class default once in `tests/conftest.py`; production constructs the runner without
+    #: the argument and gets the gate. Flipping it here is the only way to disable it, and it is one
+    #: visible line rather than a flag threaded through 124 call sites.
+    DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE: bool = True
+
     def __init__(
         self,
         registry: ResearchRegistry | None = None,
         repo_root: Path = Path("."),
         *,
         allow_legacy_replay: bool = False,
+        require_behaviour_evidence: bool | None = None,
     ):
         self.repo_root = Path(repo_root)
         self.registry = registry or ResearchRegistry(self.repo_root / "registry" / "registry.db")
         self.allow_legacy_replay = bool(allow_legacy_replay)
+        self.require_behaviour_evidence = (
+            self.DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE
+            if require_behaviour_evidence is None
+            else bool(require_behaviour_evidence)
+        )
         self._stage0_vol_cache: dict[tuple[str, tuple[str, ...], int], float] = {}
 
     def resolve_contract(self, contract_id: str) -> EvaluationContract:
@@ -650,7 +664,7 @@ class ExperimentRunner:
                 "Stage 1 must score the strategy's own prefix-verified spread and net carry."
             )
 
-    def approve_research_intent(self, hypothesis_id, plan, principal):
+    def approve_research_intent(self, hypothesis_id, plan, principal, *, preview=False, owner_approval=None):
         with self.registry._connect() as conn:
             row = conn.execute("SELECT contract_id FROM hypotheses WHERE hypothesis_id=?",
                                (hypothesis_id,)).fetchone()
@@ -658,7 +672,8 @@ class ExperimentRunner:
             raise ValueError("Register the hypothesis first")
         contract = self.resolve_active_contract(row[0])
         return self.registry.approve_research_intent(
-            hypothesis_id, plan, principal, contract=contract, repo_root=self.repo_root)
+            hypothesis_id, plan, principal, contract=contract, repo_root=self.repo_root,
+            preview=preview, owner_approval=owner_approval)
 
     def _require_intent(self, spec, contract):
         from warden.research_intent import benchmark_binding, require_resolution
@@ -725,13 +740,13 @@ class ExperimentRunner:
         return self.registry.describe_candidate_intent(candidate, plan, spec.research_intent_sha256,
                                                        repo_root=self.repo_root)
 
-    def record_conformance_review(self, path, review, principal):
+    def record_conformance_review(self, path, review, principal, *, preview=False, owner_approval=None):
         from warden.research_intent import Review
 
         spec, candidate, plan = self.describe_review_candidate(path)
         return self.registry.record_conformance_review(
             candidate, plan, spec.research_intent_sha256, Review.model_validate(review), principal,
-            repo_root=self.repo_root)
+            repo_root=self.repo_root, preview=preview, owner_approval=owner_approval)
 
     def verify_spec(self, path: Path) -> dict:
         """Prove causal features and record their exact spec/code/data binding."""
@@ -990,12 +1005,15 @@ class ExperimentRunner:
         """
         import yaml
 
+        from warden.contracts import ContractValidationError, load_hypothesis
         from warden.lease import mutation_lease
+        from warden.registry import (
+            PER_HYPOTHESIS_CAP,
+            RUNNABLE_HYPOTHESIS_STATUSES,
+            normalise_module,
+        )
         from warden.sandbox_seal import SandboxArtifactError
         from warden_ops.integrity import check_worktree
-
-        from warden.contracts import ContractValidationError, load_hypothesis
-        from warden.registry import PER_HYPOTHESIS_CAP, RUNNABLE_HYPOTHESIS_STATUSES, normalise_module
 
         repo = Path(self.repo_root)
         try:
@@ -1317,6 +1335,19 @@ class ExperimentRunner:
         if (prepared.candidate.strategy_code_sha256 != prepared.code_sha
                 or prepared.candidate.dataset_sha256 != dataset.sha256):
             raise ValueError("Reviewed candidate changed during preparation")
+        # Before the one-shot slot is reserved: evidence that this module trades at all.
+        if self.require_behaviour_evidence:
+            behaviour = require_behaviour_receipt(
+                spec_path=Path(exp_yaml_path),
+                module_path=Path(self.repo_root) / module,
+                protocol=protocol,
+                family=family,
+                code_sha=prepared.code_sha,
+                params=params,
+            )
+        else:
+            behaviour = {"status": "waived", "reason": "runner constructed without admission evidence"}
+        self._last_behaviour_gate = behaviour
         screen_key = self.registry.reserve_screen(
             spec.hypothesis_id, contract.contract_id, module, params, dataset.sha256,
             candidate=prepared.candidate, robustness_plan=prepared.robustness_plan,

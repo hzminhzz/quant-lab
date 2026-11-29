@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "effect": "exploratory_venue_policy",
+  "policy_sha256": "c53df32377303b883897bbfc0e36d300e5ff208a797dbf4acb6b471f8ae36035",
+  "principal": "quant-lab-owner",
+  "decision_reference": "2026-11-28: owner approved the proposed R03 index intraday policy and the scientific authorization amendment. 2026-11-29: owner re-authorized R03 execution and the narrowly scoped data-quality decisions it requires - 2018-onward warmup, retention of the committed generation's flat zero-volume observations, and genuine market shocks preserved rather than dropped."
+}

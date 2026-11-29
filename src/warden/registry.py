@@ -963,12 +963,14 @@ class ResearchRegistry:
             initial_status = "RETROSPECTIVE_REPLICATION_ONLY" if retrospective else "ACTIVE"
             _insert(conn, "hypotheses", {**asdict(hyp), "status": initial_status, "created_at": time.time()})
 
-    def approve_research_intent(self, hypothesis_id, plan, principal, *, contract, repo_root):
+    def approve_research_intent(self, hypothesis_id, plan, principal, *, contract, repo_root,
+                                preview=False, owner_approval=None):
         resolved = research_intent.resolve_plan(
             repo_root, contract, research_intent.IntentPlan.model_validate(plan))
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            return research_intent.approve(conn, hypothesis_id, resolved, principal)
+            conn.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
+            return research_intent.approve(conn, hypothesis_id, resolved, principal,
+                                           preview=preview, owner_approval=owner_approval)
 
     def require_research_intent(self, hypothesis_id, intent_sha, contract_id=None):
         with self._connect() as conn:
@@ -987,9 +989,9 @@ class ResearchRegistry:
             return {**frozen, "prior_memory": memory}
 
     def record_conformance_review(self, candidate, robustness_plan, intent_sha, review, principal, *,
-                                  repo_root=Path(".")):
+                                  repo_root=Path("."), preview=False, owner_approval=None):
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
             memory = None
             if review.verdict == "PASS":
                 novelty.exact_duplicates(conn, candidate)
@@ -997,7 +999,8 @@ class ResearchRegistry:
                 memory = novelty.snapshot(conn, candidate, members, repo_root)
                 novelty.validate_review(review.novelty, memory, members, candidate)
             return research_intent.record_review(
-                conn, candidate, robustness_plan, intent_sha, review, principal, prior_memory=memory)
+                conn, candidate, robustness_plan, intent_sha, review, principal, prior_memory=memory,
+                preview=preview, owner_approval=owner_approval)
 
     def terminal_status(self, hypothesis_id):
         with self._connect() as conn:

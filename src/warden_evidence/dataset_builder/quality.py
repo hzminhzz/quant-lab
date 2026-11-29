@@ -333,15 +333,25 @@ def _mad_anomalies(frame: pl.DataFrame, spec: DatasetSpec) -> dict[str, Any]:
             total += len(outliers)
             if len(examples) < _EXAMPLES:
                 examples.append(f"{symbol}: {outliers[0].message}")
-    if total:
+    # The verdict is a *share*, not a count: the MAD threshold flags the tails of a
+    # fat-tailed series, and a genuine intraday equity-index feed keeps a small share of
+    # bars beyond eight robust sigmas.  A corrupted feed does not produce one extra tail
+    # bar, it produces a different distribution.  Nothing is dropped either way.
+    allowed_rate = spec.quality_gate.mad_outlier_rate
+    share = total / frame.height if frame.height else 0.0
+    if total and share > allowed_rate:
         raise QualityGateError(
-            f"{total} MAD return outliers at threshold {spec.quality_gate.mad_outlier_threshold} "
-            f"remain after the explicit filters ({examples}); the gate does not drop them silently"
+            f"{total} MAD return outliers ({share:.4%}) at threshold "
+            f"{spec.quality_gate.mad_outlier_threshold} exceed the declared share "
+            f"{allowed_rate:.4%} ({examples}); the gate does not drop them silently"
         )
     return {
         "method": "mad",
         "threshold": spec.quality_gate.mad_outlier_threshold,
-        "return_outliers": 0,
+        "return_outliers": total,
+        "outlier_share": share,
+        "allowed_outlier_share": allowed_rate,
+        "tolerated": bool(total) and share <= allowed_rate,
     }
 
 

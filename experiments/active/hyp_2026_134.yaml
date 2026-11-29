@@ -1,0 +1,15 @@
+# R03 ES cash-session noise-area baseline. Parameter-free by design: the approved intent
+# freezes sigma window (14 sessions), checkpoints (10:00–15:30), one entry, 1x gross and the
+# 15:58 flatten, so there is no numeric knob to perturb and `param_grid: []` is honest.
+contract_id: SANDBOX_INDICES_1M_7381EF383C
+hypothesis_id: HYP-2026-134
+strategy_name: ES cash-session noise-area breakout (VWAP confirmed)
+strategy_family: rules_ts
+strategy_module: strategies/candidates/r03_es_noise_area.py
+model_type: rules
+# The exact digest returned by approve-research-intent on 2026-11-29. The active release's
+# frozen copy still carries `null`, so the scored run reads the identical bound copy at
+# .workspace/hypotheses/HYP-2026-134-spec.yaml; a later release picks this value up directly.
+research_intent_sha256: 4ec20863d92a0663574def988636aebf3a631ee75667ed8d9c80ff2011f28ed0
+parameters: {}
+param_grid: []

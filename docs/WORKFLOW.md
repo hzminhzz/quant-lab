@@ -121,10 +121,21 @@ free strategy.
 ```bash
 uv run --frozen warden spec-status experiments/active/<spec>.yaml --json
 uv run --frozen python scripts/preflight_trial.py experiments/active/<spec>.yaml
+uv run --frozen python scripts/preflight_behaviour.py experiments/active/<spec>.yaml --json
 ```
 
 Metadata preflight does not import/run the candidate or produce Sharpe, PnL,
-rankings or a scientific verdict. It does not admit an experiment.
+rankings or a scientific verdict. It does not admit an experiment, and it cannot
+see a module that never places an order. The behavioural preflight is the arm
+that does execute the strategy: a breakout day on a 24h grid built in the
+exchange's zone must produce a position and finish flat, and the tail of the
+training window must trade through the contract's own costs. It reads fills and
+positions only — never returns — and it never touches the validation or holdout
+window. The report belongs beside the spec as `<spec>.behaviour.json`, and it is what admission
+reads: `run_stage1_screen` refuses a `causal_rules` candidate with no receipt, or one whose recorded
+module digest differs from the module about to be screened, before the one-shot slot is reserved. A
+`causal_model` candidate is recorded `not_applicable` — the rules fixture cannot exercise a
+pipeline/estimator strategy, and naming that gap is preferable to a silent pass.
 
 | Recorded state | Current continuation |
 |---|---|

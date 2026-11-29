@@ -350,12 +350,20 @@ def _register_hypothesis_on_cli_path(
     """
     from warden.contracts import canonical_json
     from warden.registry import ContractSelectionGroupError
-    from warden_ops.venue_policy import SelectionGroupResolutionError
+    from warden_ops.venue_policy import SelectionGroupResolutionError, load_venue_policy
+    from warden.contract_source import is_sandbox_contract
 
     try:
-        runner.registry.register_contract(
-            contract, repo_root=Path("."), policy_optional=True
-        )
+        if is_sandbox_contract(runner.repo_root, contract.contract_id):
+            # The compiler fixes the policy group. Join legacy debt before any
+            # new sandbox hypothesis can become an independent search problem.
+            venue = load_venue_policy(runner.repo_root)
+            runner.registry.map_selection_groups(venue_policy=venue)
+            runner.registry.register_new_contract(contract, venue_policy=venue)
+        else:
+            runner.registry.register_contract(
+                contract, repo_root=Path("."), policy_optional=True
+            )
     except (ContractSelectionGroupError, SelectionGroupResolutionError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
@@ -478,6 +486,11 @@ def cmd_qualify(args: argparse.Namespace, runner: _ExperimentRunnerType) -> int:
 def _human_approved(args: argparse.Namespace, policy_key: str | None = None) -> bool:
     """Human-only gates need their explicit flag, or the human-held signing key."""
     key = policy_key or args.subcommand
+    if key in {"approve-research-intent", "record-conformance"} and (
+            getattr(args, "preview", False) or getattr(args, "owner_approval", None)):
+        # Preview is read-only; receipt admission validates the exact resolved subject
+        # inside the existing registry transaction. Neither applies to holdout actions.
+        return True
     if key in {"approve-research-intent", "record-conformance", "close-hypothesis", "authorize-holdout-batch"}:
         expected = {"approve-research-intent": "YES_APPROVE_INTENT",
                     "record-conformance": "YES_RECORD_REVIEW",
@@ -1052,23 +1065,30 @@ def cmd_research_intent(args, runner) -> int:
     cmd = args.subcommand
     if not _check_repo_worktree(runner.repo_root):
         return 2
-    if cmd != "describe-candidate":
-        expected = {"approve-research-intent": "YES_APPROVE_INTENT",
-                    "record-conformance": "YES_RECORD_REVIEW",
-                    "close-hypothesis": "YES_CLOSE_HYPOTHESIS"}[cmd]
-        if (os.environ.get("WARDEN_NON_INTERACTIVE") == "1"
-                or args.human_confirm != expected):
-            print(f"REFUSED: interactive principal confirmation {expected} required", file=sys.stderr)
-            return 2
+    if cmd != "describe-candidate" and not _human_approved(args):
+        print("REFUSED: exact owner approval receipt or interactive principal confirmation required",
+              file=sys.stderr)
+        return 2
     try:
+        preview = getattr(args, "preview", False)
+        receipt_path = getattr(args, "owner_approval", None)
+        receipt = None
+        if receipt_path is not None:
+            from warden.research_intent import OwnerApproval
+
+            receipt = OwnerApproval.model_validate_json(
+                Path(receipt_path).read_bytes()).model_dump(mode="json")
         if cmd == "approve-research-intent":
             plan = yaml.safe_load(Path(args.plan).read_text(encoding="utf-8"))
-            sha = runner.approve_research_intent(args.hypothesis_id, plan, args.principal)
-            payload = {"hypothesis_id": args.hypothesis_id, "research_intent_sha256": sha}
+            result = runner.approve_research_intent(args.hypothesis_id, plan, args.principal,
+                                                   preview=preview, owner_approval=receipt)
+            payload = result if preview else {"hypothesis_id": args.hypothesis_id,
+                                              "research_intent_sha256": result}
         elif cmd == "record-conformance":
             review = yaml.safe_load(Path(args.review).read_text(encoding="utf-8"))
-            review_id = runner.record_conformance_review(Path(args.spec_yaml), review, args.principal)
-            payload = {"review_id": review_id}
+            result = runner.record_conformance_review(Path(args.spec_yaml), review, args.principal,
+                                                      preview=preview, owner_approval=receipt)
+            payload = result if preview else {"review_id": result}
         elif cmd == "close-hypothesis":
             payload = runner.registry.close_hypothesis(
                 args.hypothesis_id, args.status, args.reason, args.principal)
@@ -1116,12 +1136,18 @@ def build_parser() -> argparse.ArgumentParser:
     intent.add_argument("hypothesis_id")
     intent.add_argument("plan")
     intent.add_argument("--principal", required=True)
-    intent.add_argument("--human-confirm", required=True)
+    intent_approval = intent.add_mutually_exclusive_group(required=True)
+    intent_approval.add_argument("--human-confirm")
+    intent_approval.add_argument("--owner-approval", help="Exact local owner decision receipt JSON.")
+    intent_approval.add_argument("--preview", action="store_true", help="Read-only exact approval subject.")
     review = s.add_parser("record-conformance")
     review.add_argument("spec_yaml")
     review.add_argument("review")
     review.add_argument("--principal", required=True)
-    review.add_argument("--human-confirm", required=True)
+    review_approval = review.add_mutually_exclusive_group(required=True)
+    review_approval.add_argument("--human-confirm")
+    review_approval.add_argument("--owner-approval", help="Exact local owner decision receipt JSON.")
+    review_approval.add_argument("--preview", action="store_true", help="Read-only exact approval subject.")
     s.add_parser("describe-candidate").add_argument("spec_yaml")
     close = s.add_parser("close-hypothesis")
     close.add_argument("hypothesis_id")
@@ -1271,7 +1297,10 @@ def main(argv: list[str] | None = None) -> int:
     active_lease = None
     lease_acquired = False
     try:
-        if (decision.allow and (not decision.approval_required or _human_approved(args, policy_key))
+        approval_preview = (args.subcommand in {"approve-research-intent", "record-conformance"}
+                            and getattr(args, "preview", False))
+        if (not approval_preview and decision.allow
+                and (not decision.approval_required or _human_approved(args, policy_key))
                 and args.subcommand in MUTATING_COMMANDS - {"generate-manifest", "handoff"}):
             from warden_ops.runtime_boundary import require_mutation_context
 
@@ -1281,7 +1310,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"REFUSED: {exc}", file=sys.stderr)
                 code = 2
                 return code
-        if decision.allow and (not decision.approval_required or _human_approved(args, policy_key)) and args.subcommand in BATCH_LEASED_COMMANDS:
+        if (not approval_preview and decision.allow
+                and (not decision.approval_required or _human_approved(args, policy_key))
+                and args.subcommand in BATCH_LEASED_COMMANDS):
             active_lease = mutation_lease(Path("registry/registry.db"))
             active_lease.__enter__()
             lease_acquired = True
@@ -1322,7 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
                                  readonly=args.subcommand != "authorize-holdout-batch"))
             code = cmd_holdout_batch(args, runner)
         elif args.subcommand in {"approve-research-intent", "record-conformance", "describe-candidate", "close-hypothesis"}:
-            if args.subcommand == "describe-candidate":
+            if args.subcommand == "describe-candidate" or approval_preview:
                 from warden.registry import ResearchRegistry
                 from warden.runner import ExperimentRunner as _IntentRunner
 

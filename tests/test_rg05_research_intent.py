@@ -293,8 +293,16 @@ def test_governed_cli_human_approval_and_review(tiny_repo, monkeypatch, capsys):
     monkeypatch.setenv("WARDEN_NON_INTERACTIVE", "1")
     assert main(command) == 2
     capsys.readouterr()
-    monkeypatch.delenv("WARDEN_NON_INTERACTIVE")
-    assert main(command) == 0
+    preview_command = command[:-3] + ["--preview", "--json"]
+    assert main(preview_command) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    receipt = repo / "intent.approval.json"
+    receipt.write_text(json.dumps({"schema_version": 1, "effect": prepared["effect"],
+                                  "subject_sha256": prepared["subject_sha256"],
+                                  "principal": "principal", "decision_reference": "fixture owner decision"}))
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM research_intents").fetchone()[0] == 0
+    assert main(command[:-3] + ["--owner-approval", str(receipt), "--json"]) == 0
     sha = json.loads(capsys.readouterr().out)["research_intent_sha256"]
     doc = yaml.safe_load(fixture.spec.read_text())
     doc["research_intent_sha256"] = sha
@@ -316,9 +324,20 @@ def test_governed_cli_human_approval_and_review(tiny_repo, monkeypatch, capsys):
     monkeypatch.setenv("WARDEN_NON_INTERACTIVE", "1")
     assert main(review_cmd) == 2
     capsys.readouterr()
-    monkeypatch.delenv("WARDEN_NON_INTERACTIVE")
-    assert main(review_cmd) == 0
-    capsys.readouterr()
+    assert main(review_cmd[:-3] + ["--preview", "--json"]) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    receipt = repo / "review.approval.json"
+    receipt.write_text(json.dumps({"schema_version": 1, "effect": prepared["effect"],
+                                  "subject_sha256": prepared["subject_sha256"],
+                                  "principal": "principal", "decision_reference": "fixture owner review decision"}))
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM conformance_reviews").fetchone()[0] == 0
+    assert main(review_cmd[:-3] + ["--owner-approval", str(receipt), "--json"]) == 0
+    review_id = json.loads(capsys.readouterr().out)["review_id"]
+    with sqlite3.connect(db) as conn:
+        recorded = json.loads(conn.execute("SELECT review_json FROM conformance_reviews WHERE review_id=?",
+                                           (review_id,)).fetchone()[0])
+    assert recorded["owner_approval"]["subject_sha256"] == prepared["subject_sha256"]
     assert main(["screen", str(fixture.spec), "--json"]) in (0, 1)
     assert json.loads(capsys.readouterr().out)["passed"] is False
     assert ResearchRegistry(db).candidate_budget("HYP-TINY")["used"] == 1
@@ -327,6 +346,46 @@ def test_governed_cli_human_approval_and_review(tiny_repo, monkeypatch, capsys):
     assert "screen outcome REJECT" in captured.err
     assert "WARDEN_RUN_COMPLETE" not in captured.out
     assert ResearchRegistry(db).candidate_budget("HYP-TINY")["used"] == 1
+
+
+def test_exact_owner_intent_receipt_is_durable_and_changed_subject_refused(tiny_repo):
+    from warden.research_intent import digest
+
+    fixture = tiny_repo()
+    # Use the existing fixture setup to obtain a valid plan on a separate ledger;
+    # exercise the prospective receipt against a fresh copy of the unapproved fixture.
+    from tests.conftest import write_novelty_fixture
+    write_novelty_fixture(fixture.repo)
+    manifest = fixture.repo / "contracts/datasets/TINY_V1.json"
+    payload = json.loads(manifest.read_text())
+    payload.update(price_basis="ohlcv_funding", dataset={
+        "assets": ["AAA", "BBB"], "first_bar": "2025-01-01T00:00:00Z",
+        "last_bar": "2025-01-01T23:00:00Z",
+    })
+    manifest.write_text(json.dumps(payload))
+    runner = ExperimentRunner(registry=fixture.registry, repo_root=fixture.repo)
+    plan = {
+        "author": "author", "thesis": "Fixture causal thesis", "strategy_module": "strategies/flat.py",
+        "data_requirement": {"asset_class": "crypto_perps", "symbols": ["AAA", "BBB"],
+                             "frequency": "1h", "min_start": "2025-01-01T00:00:00Z",
+                             "price_basis": "ohlcv_funding", "execution_mode": "NEXT_BAR"},
+        "purpose": "absolute", "evaluation_criteria": "Contract gates",
+    }
+    prepared = runner.approve_research_intent("HYP-TINY", plan, "principal", preview=True)
+    assert prepared["subject_sha256"] == digest(prepared["document"])
+    receipt = {"schema_version": 1, "effect": "approve-research-intent",
+               "subject_sha256": prepared["subject_sha256"], "principal": "principal",
+               "decision_reference": "fixture owner decision"}
+    with sqlite3.connect(fixture.registry.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM research_intents").fetchone()[0] == 0
+    with pytest.raises(ValueError, match="approval.*subject"):
+        runner.approve_research_intent("HYP-TINY", {**plan, "evaluation_criteria": "changed"},
+                                      "principal", owner_approval=receipt)
+    sha = runner.approve_research_intent("HYP-TINY", plan, "principal", owner_approval=receipt)
+    assert runner.approve_research_intent("HYP-TINY", plan, "principal", owner_approval=receipt) == sha
+    recorded = fixture.registry.require_research_intent("HYP-TINY", sha)
+    assert recorded["owner_approval"] == receipt
+    assert fixture.registry.candidate_budget("HYP-TINY")["used"] == 0
 
 
 def test_latest_refusal_and_immutable_approved_hypothesis(tiny_repo):

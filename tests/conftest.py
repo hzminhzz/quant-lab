@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import os
 
+# The synthetic suite spins ledgers from fixture specs that carry no behavioural receipt. Admission
+# evidence is required in production (`ExperimentRunner.DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE`), and the
+# gate's own tests re-enable it explicitly; everything else here is a fixture spin, not a research read.
+from warden.runner import ExperimentRunner as _ExperimentRunner
+
+_ExperimentRunner.DEFAULT_REQUIRE_BEHAVIOUR_EVIDENCE = False
+
 # Avoid 8x8 thread oversubscription when running under pytest-xdist workers.
 os.environ.setdefault("POLARS_MAX_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -96,6 +103,49 @@ def tiny_panel(n_bars: int = 24, assets: tuple[str, ...] = ("AAA", "BBB")) -> pl
     return pl.DataFrame(rows).sort("timestamp", "asset").with_columns(pl.col("timestamp").cast(pl.Datetime("us", "UTC")))
 
 
+def write_behaviour_receipt(
+    spec: Path, module: Path, *, ok: bool = True, params: dict | None = None
+) -> Path | None:
+    """Give a fixture spec the receipt admission now requires.
+
+    The gate (`warden.behaviour_gate`) is fail-closed in subprocesses, where no conftest waiver can
+    reach, so a fixture candidate must carry a receipt exactly as a real one does — bound to the module's
+    actual bytes, full code closure, and parameters. A missing module writes nothing, so tests that
+    expect a missing-module refusal still see one.
+    """
+    from warden.behaviour_gate import params_digest
+    from warden.codeid import code_closure
+
+    module = Path(module)
+    if not module.is_file():
+        return None
+    spec = Path(spec)
+    if params is None and spec.is_file():
+        try:
+            loaded = yaml.safe_load(spec.read_text(encoding="utf-8")) or {}
+            params = dict(loaded.get("parameters") or {})
+        except (OSError, yaml.YAMLError):
+            params = {}
+    repo_root = next((p for p in module.parents if (p / "strategies").is_dir()), None)
+    if repo_root is not None and module.is_relative_to(repo_root):
+        code_sha, _ = code_closure(repo_root, module.relative_to(repo_root).as_posix())
+    else:
+        code_sha = hashlib.sha256(module.read_bytes()).hexdigest()
+    report = {
+        "kind": "BEHAVIOURAL",
+        "contract_id": "TINY_V1",
+        "strategy_module": str(module.name),
+        "strategy_source_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+        "strategy_code_sha256": code_sha,
+        "params_sha256": params_digest(params),
+        "checks": {"real_train": {"ok": ok}, "synthetic_clock": {"ok": ok}},
+        "ok": ok,
+    }
+    path = spec.with_name(spec.stem + ".behaviour.json")
+    path.write_text(json.dumps(report))
+    return path
+
+
 @pytest.fixture
 def tiny_repo(tmp_path: Path):
     """Contract + dataset manifest + registry + hypothesis + spec, all inside tmp_path."""
@@ -141,6 +191,7 @@ def tiny_repo(tmp_path: Path):
                                         "strategy_name": "Tiny", "strategy_family": "rules_ts",
                                         "model_type": "rules", "strategy_module": f"strategies/{module_name}.py",
                                         "parameters": {}}))
+        write_behaviour_receipt(spec, repo / "strategies" / f"{module_name}.py")
         return SimpleNamespace(repo=repo, registry=reg, contract=contract, spec=spec, panel=panel, sha=sha)
     return build
 

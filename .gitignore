@@ -18,6 +18,8 @@ cache/features/*.proof.json
 registry/returns/*.parquet
 registry/predictions/*.parquet
 /data/
+# Native compiler outputs are canonical research state, not release source.
+/contracts/sandbox
 
 # Harness-local adapter state
 /.omp

@@ -128,8 +128,21 @@ MAX_ABS_BAR_RETURN = {
     "4h": 0.20,
     "1d": 0.25,
 }
+#: A market domain whose bar returns are legitimately fatter than the generic table, in
+#: the same data-quality sense: these are tolerances for a broken feed, not a research
+#: policy.  An equity index quotes through halts and reopening repricings, so a 1m bar can
+#: carry a real multi-percent move (observed maximum on the committed index proxy is 7.33%,
+#: 2020-03-16); ES price limits bound a genuine one-minute move well under 10%, and a feed
+#: scaling error is far above it.  Keeping the generic 2% would silently force the genuine
+#: crash bars to be dropped as "anomalies", which is the opposite of data quality.
+MAX_ABS_BAR_RETURN_BY_DOMAIN: dict[tuple[str, str], float] = {("indices", "1m"): 0.10}
 #: MAD return-outlier threshold in robust standard deviations.
 MAD_THRESHOLD = 8.0
+#: Share of bars that may sit beyond that threshold.  Intraday equity-index returns are
+#: fat-tailed by construction (the committed proxy runs ~1.1% of bars past 8 robust sigma),
+#: so a count-based refusal would reject every honest session feed while a broken one would
+#: exceed this share by orders of magnitude.  Zero elsewhere keeps the historic strictness.
+MAD_OUTLIER_RATE_BY_DOMAIN: dict[tuple[str, str], float] = {("indices", "1m"): 0.02}
 #: Fraction of the declared window the source grid must actually carry.  A 24/7 venue is
 #: near-total; a five-session market week is 5/7 = 0.714, so 0.60 leaves holidays on top.
 MIN_COVERAGE = {"crypto_perps": 0.98, "default": 0.60}
@@ -708,6 +721,12 @@ def _plan(
         else "tick_count_proxy"
     )
 
+    rules = policy.rules_for(requirement.asset_class, requirement.frequency)
+    retain_flat_zeros = all(
+        rules.flat_zero_volume_generations.get(dataset_keys[symbol])
+        == lake_symbols[symbol]["generation"]["generation_identity"]
+        for symbol in basket
+    )
     spec_document = {
         "schema_version": 1,
         "dataset_id": dataset_id,
@@ -754,9 +773,15 @@ def _plan(
             "require_min_sub_bars": required_sub_bars if requirement.frequency != "1d" else None,
         },
         "quality_gate": {
-            "max_abs_bar_return": MAX_ABS_BAR_RETURN[requirement.frequency],
+            "max_abs_bar_return": MAX_ABS_BAR_RETURN_BY_DOMAIN.get(
+                (requirement.asset_class, requirement.frequency),
+                MAX_ABS_BAR_RETURN[requirement.frequency],
+            ),
             "mad_outlier_threshold": MAD_THRESHOLD,
-            "allow_zero_volume": False,
+            "mad_outlier_rate": MAD_OUTLIER_RATE_BY_DOMAIN.get(
+                (requirement.asset_class, requirement.frequency), 0.0
+            ),
+            "allow_zero_volume": retain_flat_zeros,
             "explicit_anomaly_filters": [],
             "min_coverage_ratio": MIN_COVERAGE.get(
                 requirement.asset_class, MIN_COVERAGE["default"]
@@ -772,7 +797,6 @@ def _plan(
     }
     spec = parse_dataset_spec(spec_document)
 
-    rules = policy.rules_for(requirement.asset_class, requirement.frequency)
     contract = EvaluationContract(
         contract_id=contract_id,
         asset_class=requirement.asset_class,
@@ -1200,6 +1224,16 @@ def compile_data_requirement(
                 f"{offending} raw input rows are at or after the holdout fence "
                 f"{plan.fence.isoformat()}; a compile refuses rather than truncating them"
             )
+        if plan.spec.quality_gate.allow_zero_volume:
+            nonflat = (frame["volume"] == 0) & (
+                (frame["open"] != frame["high"]) | (frame["low"] != frame["high"])
+                | (frame["close"] != frame["high"])
+            )
+            if int(nonflat.sum()):
+                raise CompileRefused(
+                    f"{int(nonflat.sum())} non-flat zero-volume observations; "
+                    "the exact-generation policy permits flat observations only"
+                )
 
     outcome = build_dataset(
         plan.spec,

@@ -60,6 +60,65 @@ def _hash(path):
     return h.hexdigest()
 
 
+#: Both arms of `scripts/preflight_behaviour.py`. A receipt that ran only one of them is not a pass:
+#: the synthetic arm alone cannot see a funding rejection, and the real-bar arm alone cannot see a
+#: module that ignores its session clock, because a quiet window can legitimately produce no trade.
+REQUIRED_BEHAVIOUR_CHECKS = frozenset({"synthetic_clock", "real_train"})
+
+BEHAVIOUR_COMMAND = (
+    "uv run --frozen python scripts/preflight_behaviour.py <spec> --json --db <checkout>/registry/registry.db"
+)
+
+
+def _validate_behaviour_receipt(root: Path, receipt: dict | None) -> dict:
+    """Validate a behavioural pass against the exact module bytes being released.
+
+    A receipt is not a claim, it is a binding: the report carries the digest of the module it ran, and
+    the build recomputes that digest from the source tree. A receipt for a different revision of the
+    same path — the ordinary way this gate would be bypassed by accident — is refused.
+    """
+    if receipt is None:
+        raise ValueError(
+            "candidate build requires a behavioural preflight receipt "
+            f"({BEHAVIOUR_COMMAND}), or an explicit allow_unverified_behaviour=True"
+        )
+    if not isinstance(receipt, dict) or receipt.get("kind") != "BEHAVIOURAL":
+        raise ValueError("behavioural receipt must be the BEHAVIOURAL report from preflight_behaviour")
+    module = receipt.get("strategy_module")
+    if not isinstance(module, str) or not module.endswith(".py"):
+        raise ValueError("behavioural receipt does not name a strategy module")
+    checks = receipt.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        raise ValueError("behavioural receipt carries no checks")
+    missing = REQUIRED_BEHAVIOUR_CHECKS - set(checks)
+    if missing:
+        raise ValueError(f"behavioural receipt is missing required checks: {sorted(missing)}")
+    if receipt.get("ok") is not True or not all(
+        isinstance(check, dict) and check.get("ok") is True for check in checks.values()
+    ):
+        raise ValueError("behavioural receipt did not pass; fix the module rather than building it")
+    recorded = receipt.get("strategy_source_sha256")
+    if not isinstance(recorded, str) or len(recorded) != 64:
+        raise ValueError("behavioural receipt carries no module digest")
+    source = (root / module).resolve()
+    if not source.is_relative_to(root.resolve()) or not source.is_file():
+        raise ValueError(f"behavioural receipt names a module outside the source tree: {module}")
+    actual = _hash(source)
+    if actual != recorded:
+        raise ValueError(
+            f"behavioural receipt is for different module bytes ({recorded[:12]} != {actual[:12]}); "
+            "re-run the preflight against the module you are releasing"
+        )
+    return {
+        "status": "verified",
+        "source": "preflight_behaviour/v1",
+        "module": module,
+        "module_sha256": actual,
+        "contract_id": receipt.get("contract_id"),
+        "checks": sorted(checks),
+    }
+
+
 def _inventory(root, names):
     if any(not (root / name).is_file() for name in names):
         raise ValueError("candidate includes non-regular file")
@@ -69,7 +128,8 @@ def _inventory(root, names):
 
 
 def build_candidate(root: Path, destination: Path, *, ledger_min: int, ledger_max: int,
-                    rollback_release: str | None = None) -> dict:
+                    rollback_release: str | None = None, behaviour_receipt: dict | None = None,
+                    allow_unverified_behaviour: bool = False) -> dict:
     root, destination = Path(root).resolve(), Path(destination).absolute()
     if any(p.is_symlink() for p in (destination, *destination.parents)):
         raise ValueError("candidate destination symlink refused")
@@ -77,6 +137,16 @@ def build_candidate(root: Path, destination: Path, *, ledger_min: int, ledger_ma
         raise ValueError("candidate destination must be independent of source and sealed data")
     if not 1 <= ledger_min <= ledger_max:
         raise ValueError("invalid ledger compatibility range")
+    # A release is the codebase, not a strategy candidate: the admission gate lives at
+    # `warden screen`, where a module can actually be named. A receipt supplied here is validated and
+    # recorded, but never required — requiring it made every infrastructure release depend on some
+    # unrelated strategy's evidence.
+    if behaviour_receipt is not None:
+        behaviour = _validate_behaviour_receipt(root, behaviour_receipt)
+    elif allow_unverified_behaviour:
+        behaviour = {"status": "unverified_override", "source": "preflight_behaviour/v1"}
+    else:
+        behaviour = {"status": "not_required", "source": "admission-gate"}
     names = _source_paths(root)
     inventory = _inventory(root, names)
     head = _git(root, "rev-parse", "HEAD").decode().strip()
@@ -88,6 +158,7 @@ def build_candidate(root: Path, destination: Path, *, ledger_min: int, ledger_ma
                 "dependency_lock_sha256": inventory["uv.lock"]["sha256"],
                 "ledger_min": ledger_min, "ledger_max": ledger_max,
                 "rollback_release": rollback_release, "authorized": False,
+                "behaviour": behaviour,
                 "verification": "not attached; trusted verification is a separate receipt"}
     release_id = digest(manifest)
     target = destination / release_id
@@ -142,6 +213,32 @@ def verify_materialization(candidate: Path, root: Path) -> dict:
     return manifest
 
 
+def _validate_behaviour_block(block: dict) -> None:
+    """Refuse a malformed behaviour block: it is part of the release identity, so it must re-verify."""
+    # Two sources are legal: the preflight itself, and the admission seam that says no evidence was
+    # required here. Anything else is an unknown claim.
+    if not isinstance(block, dict) or block.get("source") not in {
+        "preflight_behaviour/v1", "admission-gate"
+    }:
+        raise ValueError("invalid behaviour block")
+    status = block.get("status")
+    # `not_required` is the normal case now that evidence belongs to admission, not to the release.
+    # Without it, any release built without a receipt would produce a manifest it cannot itself verify.
+    if status in {"unverified_override", "not_required"}:
+        return
+    if status != "verified":
+        raise ValueError("invalid behaviour status")
+    if block.get("source") != "preflight_behaviour/v1":
+        raise ValueError("verified behaviour must come from the preflight report")
+    if not isinstance(block.get("module"), str) or not block["module"].endswith(".py"):
+        raise ValueError("invalid behaviour module")
+    digest_value = block.get("module_sha256")
+    if not isinstance(digest_value, str) or len(digest_value) != 64:
+        raise ValueError("invalid behaviour module digest")
+    if list(block.get("checks") or []) != sorted(REQUIRED_BEHAVIOUR_CHECKS):
+        raise ValueError("behaviour block does not record every required check")
+
+
 def verify_candidate(path: str | Path) -> dict:
     root = Path(path)
     try:
@@ -154,8 +251,13 @@ def verify_candidate(path: str | Path) -> dict:
         required = {"schema_version", "source", "inventory", "dependency_lock_sha256",
                     "ledger_min", "ledger_max", "rollback_release", "authorized",
                     "verification", "release_id"}
-        if set(manifest) != required or manifest["schema_version"] != 1 or manifest["authorized"] is not False:
+        # `behaviour` is optional so candidates built before the gate existed still verify; anything
+        # else unexpected is still refused, and a present block must be well formed.
+        if (not required <= set(manifest) <= required | {"behaviour"}
+                or manifest["schema_version"] != 1 or manifest["authorized"] is not False):
             raise ValueError("unsupported candidate contract")
+        if "behaviour" in manifest:
+            _validate_behaviour_block(manifest["behaviour"])
         if (type(manifest["ledger_min"]) is not int or type(manifest["ledger_max"]) is not int
                 or not 1 <= manifest["ledger_min"] <= manifest["ledger_max"]):
             raise ValueError("invalid ledger compatibility range")

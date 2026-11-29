@@ -21,7 +21,7 @@ from ml4t.diagnostic.evaluation.stats import (
 from ml4t.diagnostic.metrics import compute_ic_hac_stats
 from scipy import stats as scipy_stats
 
-from warden.gates import IC_T_FLOOR, compute_hac_tstat, per_bar_sharpe
+from warden.gates import IC_T_FLOOR, per_bar_sharpe
 from warden.registry import compute_selection_report
 from warden_ops.readonly import ReadOnlyResearchRegistry
 
@@ -246,7 +246,7 @@ def _calibrate_ic_hac(
         arr = raw_ic[np.isfinite(raw_ic)]
         if len(arr) < 10 or float(np.std(arr)) < 1e-6:
             continue
-        legacy_t = float(compute_hac_tstat(arr, max_lags=5))
+        legacy_t = float(compute_ic_hac_stats(arr, maxlags=5, kernel="bartlett")["t_stat"])
         ml4t_lag5 = compute_ic_hac_stats(arr, maxlags=5)
         horizon = int(contracts.get(cid, {}).get("label_horizon_bars") or 1)
         ml4t_auto = compute_ic_hac_stats(arr, maxlags=None, label_horizon=horizon)

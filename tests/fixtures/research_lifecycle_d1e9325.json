@@ -30,61 +30,105 @@
       "trials": []
     },
     "screen": {
-      "audit": null,
-      "counts": {
-        "attempt_receipts": 0,
-        "candidate_admissions": 1,
-        "candidate_operations": 1,
-        "screen_receipts": 1,
-        "selection_attempts": 1,
-        "spec_causality": 0,
-        "trials": 0
-      },
       "operation": "screen",
+      "returncode": 1,
       "payload": {
         "data_provenance": "verified_market",
         "market_eligible": true,
         "metrics": {
-          "avg_holding_bars": 5.002765352771466,
-          "bar_profit_factor": 0,
-          "bootstrap_p_value": 1,
+          "acf_mult": 1.0,
+          "ann_sharpe_daily": -43.31490245752654,
+          "avg_holding_bars": 1.0,
+          "bar_profit_factor": 0.0,
           "conditional_edge": -0.00014814319822093106,
+          "cost_coverage_ratio": -1.8523018958416346,
+          "eval_basis": "bar_short_window",
+          "ex_best_day_net": -0.0006843632661990284,
+          "ex_best_trade_net": null,
+          "gate_version": "gates_v2",
+          "min_active_days_required": 12.0,
+          "min_trl_years_90": null,
+          "n_active_days": 3.0,
+          "n_closed_trades": 0.0,
+          "n_days": 14.0,
+          "one_way_cost": 0.0002,
           "pf_basis": "closed_trade",
-          "profit_factor": 0,
+          "profit_factor": 0.0,
+          "psr_daily": 0.00015757312168241958,
+          "psr_unadjusted": 0.00015757312168241958,
           "time_in_market": 0.21428571428571427,
+          "top5_gp_share": 1.0,
           "trade_edge": -0.0007411256593084295,
-          "trimmed_sharpe": -43.31490204745091
+          "val_years": 0.0015981735159817352,
+          "window_underpowered": 1.0,
+          "winsor_sharpe_2p5": -44.11797234014824
         },
-        "notes": "PF=0.00 (closed_trade, barPF=0.00), Edge=-1.5bps, TiM=21.4%, Holding=5.0h",
+        "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14",
         "passed": false,
         "provenance_reason": "verified market data",
         "strategy_family": "rules_ts"
       },
-      "returncode": 1,
+      "counts": {
+        "trials": 0,
+        "attempt_receipts": 0,
+        "screen_receipts": 1,
+        "selection_attempts": 1,
+        "spec_causality": 0,
+        "candidate_admissions": 1,
+        "candidate_operations": 1
+      },
       "screen": [
         {
-          "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
-          "contract_id": "TINY_V1",
-          "data_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
-          "hypothesis_id": "HYP-TINY",
-          "parameters_json": {},
           "screen_key": "74316adfec4b997fb99feedb700e596fbcb4676242ffe4d12e2aaf19042bcc38",
+          "hypothesis_id": "HYP-TINY",
+          "contract_id": "TINY_V1",
+          "strategy_module": "strategies/flat.py",
+          "parameters_json": {},
           "state": "FINALIZED",
-          "strategy_module": "strategies/flat.py"
+          "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
+          "data_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6"
         }
       ],
       "selection": [
         {
-          "attempt_base": "abf3d3cb3dcc35f9",
           "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
-          "config_hash": "",
+          "attempt_base": "abf3d3cb3dcc35f9",
+          "run_id": "",
+          "hypothesis_id": "HYP-TINY",
           "contract_id": "TINY_V1",
+          "strategy_family": "rules_ts",
+          "strategy_module": "strategies/flat.py",
+          "kind": "standalone_screen",
+          "stage": "STAGE_1_SIGNAL",
+          "outcome": "REJECT",
+          "config_hash": "",
+          "parameters_json": {},
           "data_provenance": "verified_market",
+          "returns_observed": 1,
+          "returns_json": [
+            0.0,
+            0.0,
+            0.0,
+            -4.921763546505975e-05,
+            -3.999812557820004e-05,
+            0.0,
+            0.0,
+            -0.00011876879735706058,
+            -3.998699663565475e-05,
+            0.0,
+            0.0,
+            -0.0003964491618406729,
+            -3.9942549322380394e-05,
+            0.0
+          ],
+          "returns_sha256": "00dab6b3edfc201cefbc8f41f2f362f842f8484134f40a809a44efba81c1818d",
           "diagnostics_json": {
-            "avg_holding_bars": 5.002765352771466,
-            "bar_profit_factor": 0,
-            "bootstrap_p_value": 1,
+            "acf_mult": 1.0,
+            "ann_sharpe_daily": -43.31490245752654,
+            "avg_holding_bars": 1.0,
+            "bar_profit_factor": 0.0,
             "conditional_edge": -0.00014814319822093106,
+            "cost_coverage_ratio": -1.8523018958416346,
             "dataset": {
               "admission_reason": "v1 contract: provenance evidence inherited, not re-adjudicated by #106",
               "admission_state": "legacy_grandfathered",
@@ -97,9 +141,21 @@
               "sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
               "source": "fixture"
             },
-            "notes": "PF=0.00 (closed_trade, barPF=0.00), Edge=-1.5bps, TiM=21.4%, Holding=5.0h",
+            "eval_basis": "bar_short_window",
+            "ex_best_day_net": -0.0006843632661990284,
+            "ex_best_trade_net": null,
+            "gate_version": "gates_v2",
+            "min_active_days_required": 12.0,
+            "min_trl_years_90": null,
+            "n_active_days": 3.0,
+            "n_closed_trades": 0.0,
+            "n_days": 14.0,
+            "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14",
+            "one_way_cost": 0.0002,
             "pf_basis": "closed_trade",
-            "profit_factor": 0,
+            "profit_factor": 0.0,
+            "psr_daily": 0.00015757312168241958,
+            "psr_unadjusted": 0.00015757312168241958,
             "selection_timestamps_ns": [
               1735725600000000000,
               1735729200000000000,
@@ -117,116 +173,21 @@
               1735772400000000000
             ],
             "time_in_market": 0.21428571428571427,
+            "top5_gp_share": 1.0,
             "trade_edge": -0.0007411256593084295,
-            "trimmed_sharpe": -43.31490204745091
+            "val_years": 0.0015981735159817352,
+            "window_underpowered": 1.0,
+            "winsor_sharpe_2p5": -44.11797234014824
           },
-          "hypothesis_id": "HYP-TINY",
-          "kind": "standalone_screen",
-          "outcome": "REJECT",
-          "parameters_json": {},
-          "returns_json": [
-            0,
-            0,
-            0,
-            -0.00004921763546505975,
-            -0.00003999812557820004,
-            0,
-            0,
-            -0.00011876879735706058,
-            -0.00003998699663565475,
-            0,
-            0,
-            -0.0003964491618406729,
-            -0.000039942549322380394,
-            0
-          ],
-          "returns_observed": 1,
-          "returns_sha256": "00dab6b3edfc201cefbc8f41f2f362f842f8484134f40a809a44efba81c1818d",
-          "run_id": "",
-          "simulation_epoch": "ml4t_backtest_engine_v1",
-          "stage": "STAGE_1_SIGNAL",
-          "strategy_family": "rules_ts",
-          "strategy_module": "strategies/flat.py"
+          "simulation_epoch": "ml4t_backtest_engine_v1"
         }
       ],
-      "trials": []
+      "trials": [],
+      "audit": null
     },
     "backtest": {
-      "audit": {
-        "returncode": 1,
-        "payload": {
-          "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
-          "checks": {
-            "1_target_rebalance_alignment": {
-              "blocking_dimensions": [
-                "holding"
-              ],
-              "decision_divergence": false,
-              "declared_alignment": null,
-              "declared_alignment_valid": {
-                "decision": null,
-                "holding": false
-              },
-              "evidence": "recorded",
-              "holding_beyond_label_horizon": false,
-              "holding_cadence_basis": "completed_epochs",
-              "holding_completed_epochs": 6,
-              "holding_divergence": true,
-              "holding_horizon_bars": 8,
-              "label_horizon_bars": 2,
-              "material_divergence": true,
-              "observed_holding_cadence_bars": 1,
-              "observed_holding_completed_cadence_bars": 1,
-              "observed_rebalance_cadence_bars": 2.3333333333333335,
-              "passed": false,
-              "reason": "observed holding cadence 1.00 bars diverges from declared holding horizon 8 (band 2.00-32.00) without declared alignment"
-            },
-            "2_outlier_sensitivity": {
-              "passed": false,
-              "trimmed_sharpe": -43.31490204745091
-            },
-            "3_point_in_time_causality": {
-              "passed": false
-            },
-            "4_fold_local_fitting": {
-              "basis": "contract_integers",
-              "ml_trial": false,
-              "passed": true,
-              "required_gap_bars": 4
-            },
-            "5_cost_and_latency_survival": {
-              "passed": false
-            },
-            "6_selection_bias_accounting": {
-              "passed": false
-            }
-          },
-          "audit_passed": false,
-          "historical_checks_passed": false,
-          "verdict": "REJECTED",
-          "effective_eligibility": {
-            "attempt_evidence_state": "FINALIZED",
-            "contract_id": "TINY_V1",
-            "data_provenance": "verified_market",
-            "dispositions": [],
-            "eligible": false,
-            "historical_audit_verdict": null,
-            "historical_verdict": "REVISE",
-            "reason": "historical verdict REVISE is not candidate-for-qualification",
-            "run_id": "RUN-HYP-TINY-2b31260ac91f-001"
-          }
-        }
-      },
-      "counts": {
-        "attempt_receipts": 1,
-        "candidate_admissions": 1,
-        "candidate_operations": 1,
-        "screen_receipts": 0,
-        "selection_attempts": 0,
-        "spec_causality": 0,
-        "trials": 1
-      },
       "operation": "backtest",
+      "returncode": 0,
       "payload": {
         "annualized_turnover": 750.6496398966715,
         "breakeven_cost_bps": -3.704603740471663,
@@ -235,24 +196,25 @@
         "cvar_99_pct": 0.0003603507144578033,
         "data_provenance": "verified_market",
         "data_snapshot_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
-        "deflated_sharpe_prob": 0.000027819484463765446,
+        "deflated_sharpe_prob": 2.7819484463765446e-05,
         "delay_plus1_sharpe": -28.278654417359213,
         "diagnostics_json": {
           "cadence_evidence": {
-            "assets_held": 2,
+            "assets_held": 2.0,
             "declared_alignment": null,
-            "expected_holding_bars": 8,
-            "holding_cadence_bars": 1,
-            "holding_censored_epochs": 0,
-            "holding_completed_assets": 2,
-            "holding_completed_cadence_bars": 1,
-            "holding_completed_epochs": 6,
-            "label_horizon_bars": 2,
+            "expected_holding_bars": 8.0,
+            "holding_cadence_bars": 1.0,
+            "holding_censored_epochs": 0.0,
+            "holding_completed_assets": 2.0,
+            "holding_completed_cadence_bars": 1.0,
+            "holding_completed_epochs": 6.0,
+            "label_horizon_bars": 2.0,
             "measured_on": "evaluation_tape_positions",
-            "n_bars": 14,
+            "n_bars": 14.0,
             "rebalance_cadence_bars": 2.3333333333333335,
-            "rebalance_events": 6
+            "rebalance_events": 6.0
           },
+          "cost_coverage_ratio": -1.8523018958416346,
           "dataset": "DatasetResolution(contract_id='TINY_V1', role='exploratory', path='data/exploratory/tiny.parquet', sha256='949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6', provenance='verified_market', source='fixture', eligible_market=True, reason='verified market data', admission_state='legacy_grandfathered', admission_reason='v1 contract: provenance evidence inherited, not re-adjudicated by #106')",
           "engine_artifacts": {
             "equity": {
@@ -286,47 +248,50 @@
               "simulation_epoch": "ml4t_backtest_engine_v1"
             }
           },
+          "eval_clock_basis": "bar_short_window",
+          "ex_best_day_net": -0.0006843632661990284,
           "excluded_streams": [],
           "execution_policy": {
             "allow_leverage": false,
             "allow_short_selling": true,
             "market_impact_coefficient": null,
-            "max_gross_leverage": 1,
+            "max_gross_leverage": 1.0,
             "max_volume_participation": null
           },
           "execution_protocol": "causal_rules",
           "failed_gates": [
-            "net_sharpe",
+            "insufficient_history",
+            "outlier_sensitivity",
             "dsr",
-            "cost_2x",
-            "latency_plus1",
-            "trimmed_sharpe",
             "stage1_rules"
           ],
           "family_key": "crypto_perps:1h",
           "fold_isolation": null,
           "funding_events": 6,
+          "gate_version": "gates_v2",
+          "max_abs_corr_to_book": 0.0,
           "metrics": {
             "active_bar_share": 0.21428571428571427,
             "active_sharpe": -95.85038121244125,
             "annualized_turnover": 750.6496398966715,
-            "bar_profit_factor": 0,
+            "bar_profit_factor": 0.0,
             "benchmark_conventions": "equal-weight buy-and-hold at 1/N, no costs; strategy net returns include fees",
             "benchmark_net_sharpe": -45.78843727820669,
             "breakeven_cost_bps": -3.704603740471663,
-            "closed_trade_count": 3,
-            "closed_trade_hit_rate": 0,
-            "closed_trade_profit_factor": 0,
+            "closed_trade_count": 6,
+            "closed_trade_hit_rate": 0.16666666666666666,
+            "closed_trade_profit_factor": 0.1666655801742632,
             "cvar_99_pct": 0.0003603507144578033,
             "gross_sharpe": -31.02388742624128,
-            "hit_rate": 0,
+            "hit_rate": 0.0,
             "information_ratio": 42.963063908213364,
             "max_drawdown_pct": 0.06842183507127508,
             "net_sharpe": -43.31490204745091,
             "one_way_cost_decimal": 0.0002,
-            "profit_factor": 0,
+            "profit_factor": 0.0,
             "relative_return_annualized": 4.291431429406712,
-            "trade_conventions": "closed_trade_profit_factor: maximal contiguous runs of same-sign non-zero net exposure; sign flips and flat gaps start a new trade; partial scale-ins/scale-outs stay inside their trade; fees are charged on the bar they occur (turnover based) and net returns are summed per trade; ratio = sum(positive trade returns) / |sum(negative trade returns)|"
+            "trade_conventions": "closed_trade_profit_factor: native ml4t.diagnostic TradeAnalysis over closed BacktestResult trades when available; fallback uses maximal contiguous runs of same-sign non-zero exposure (gross-active runs for dollar-neutral multi-asset books); sign flips and flat gaps start a new trade; partial scale-ins/scale-outs stay inside their trade; fees are charged on the bar they occur (turnover based) and net returns are summed per trade; ratio = sum(positive trade returns) / |sum(negative trade returns)|",
+            "trade_metrics_source": "ml4t_trade_analysis"
           },
           "model_metadata": {
             "model_class": "rules",
@@ -373,7 +338,9 @@
           "neighbor_stability": {
             "baseline_net_sharpe": -43.31490204745091,
             "distinct_numeric_neighbors": 0,
+            "frac_positive": null,
             "max_sharpe": null,
+            "median_sharpe": null,
             "min_sharpe": null,
             "neighbor_tested": false,
             "passed": null,
@@ -392,7 +359,8 @@
             "annual_return": -0.34836567719753886,
             "annual_volatility": 0.009886109583156003,
             "avg_loss": -0.00011406054436650474,
-            "avg_win": 0,
+            "avg_win": 0.0,
+            "basis": "bar_short_window",
             "beta": null,
             "calmar_ratio": -509.1440135077436,
             "cvar_95": -0.0003964491618406729,
@@ -400,17 +368,18 @@
             "information_ratio": null,
             "kurtosis": 6.758034100433013,
             "max_drawdown": -0.0006842183507127508,
-            "omega_ratio": 0,
-            "profit_factor": 0,
+            "omega_ratio": 0.0,
+            "periods_per_year": 8760,
+            "profit_factor": 0.0,
             "sharpe_ratio": -43.31490245752654,
             "skewness": -2.8037528069560733,
             "sortino_ratio": -40.51932815241783,
             "stability": 0.821233669392285,
-            "tail_ratio": 0,
+            "tail_ratio": 0.0,
             "total_return": -0.0006842183507127508,
             "up_capture": null,
             "var_95": -0.00021595692492632474,
-            "win_rate": 0
+            "win_rate": 0.0
           },
           "ras": null,
           "retrospective_replication_only": false,
@@ -421,7 +390,7 @@
               "frequency": "bar",
               "inherited": [],
               "legacy_excluded": 0,
-              "overlap_fraction": 1,
+              "overlap_fraction": 1.0,
               "periods_per_year": 5113.5,
               "scope": [
                 "TINY_V1"
@@ -429,23 +398,23 @@
               "selection_group_id": "",
               "streams_aligned": 0
             },
-            "bars_per_year_used": 8760,
+            "bars_per_year_used": 8760.0,
             "correction_policy": "max(dedup@0.9995 + 0.50/unvectorized, prior_floor)",
-            "k_eff_dedup": 1,
-            "k_eff_effective": 1,
-            "k_eff_gate": 1,
+            "k_eff_dedup": 1.0,
+            "k_eff_effective": 1.0,
+            "k_eff_gate": 1.0,
             "noise_floor_applied": false,
             "non_promotable_reason": "",
             "preflight": {
               "aligned_bars": 14,
               "frequency": "bar",
-              "overlap_fraction": 1,
+              "overlap_fraction": 1.0,
               "scope": [
                 "TINY_V1"
               ],
               "selection_group_id": ""
             },
-            "prior_max_keff": 1,
+            "prior_max_keff": 1.0,
             "raw_attempt_count": 1,
             "raw_operation_count": 4,
             "selection_clock": {
@@ -462,29 +431,46 @@
           "source_published_at": null,
           "stage1_rules": {
             "metrics": {
-              "avg_holding_bars": 5.002765352771466,
-              "bar_profit_factor": 0,
-              "bootstrap_p_value": 1,
+              "acf_mult": 1.0,
+              "ann_sharpe_daily": -43.31490245752654,
+              "avg_holding_bars": 1.0,
+              "bar_profit_factor": 0.0,
               "conditional_edge": -0.00014814319822093106,
+              "cost_coverage_ratio": -1.8523018958416346,
+              "eval_basis": "bar_short_window",
+              "ex_best_day_net": -0.0006843632661990284,
+              "ex_best_trade_net": null,
+              "gate_version": "gates_v2",
+              "min_active_days_required": 12.0,
+              "min_trl_years_90": null,
+              "n_active_days": 3.0,
+              "n_closed_trades": 0.0,
+              "n_days": 14.0,
+              "one_way_cost": 0.0002,
               "pf_basis": "closed_trade",
-              "profit_factor": 0,
+              "profit_factor": 0.0,
+              "psr_daily": 0.00015757312168241958,
+              "psr_unadjusted": 0.00015757312168241958,
               "time_in_market": 0.21428571428571427,
+              "top5_gp_share": 1.0,
               "trade_edge": -0.0007411256593084295,
-              "trimmed_sharpe": -43.31490204745091
+              "val_years": 0.0015981735159817352,
+              "window_underpowered": 1.0,
+              "winsor_sharpe_2p5": -44.11797234014824
             },
-            "notes": "PF=0.00 (closed_trade, barPF=0.00), Edge=-1.5bps, TiM=21.4%, Holding=5.0h"
+            "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14"
           },
           "timing_skill": {
             "caveat": "Exposure-aware circular-shift null: shifting preserves the declared position exposure (time-in-market and magnitudes) but assumes the return process is roughly stationary over the window. Under regimes/trends the empirical tail fraction is not an exact distribution-free p-value; read it as a labelled diagnostic, never as a gate.",
             "exposure_preserved": true,
             "gate_applied": false,
             "k": 200,
-            "null_mean": -0.000005570507502447994,
-            "null_q05": -0.000017990273116822217,
-            "null_q95": 0.000006603322159166346,
-            "null_std": 0.000012327038998841593,
-            "observed_statistic": -0.000031632586723814096,
-            "p_value": 1,
+            "null_mean": -5.570507502447994e-06,
+            "null_q05": -1.7990273116822217e-05,
+            "null_q95": 6.603322159166346e-06,
+            "null_std": 1.2327038998841593e-05,
+            "observed_statistic": -3.1632586723814096e-05,
+            "p_value": 1.0,
             "seed": 42,
             "time_in_market": 0.21428571428571427,
             "valid_shift_range": [
@@ -492,6 +478,7 @@
               8
             ]
           },
+          "top5_gp_share": 1.0,
           "trade_analysis": {
             "avg_duration_days": 0.041666666666666664,
             "avg_loser": -164.21219007264398,
@@ -517,18 +504,41 @@
               "q50": -86.98724914352195,
               "q75": -27.24376555589675
             },
-            "pnl_skewness": 0.09575883323066421,
+            "pnl_skewness": 0.09575883323066423,
             "pnl_std": 166.9717690508203,
             "profit_factor": 0.1666655801742632,
             "total_pnl": -684.2183507125019,
             "win_rate": 0.16666666666666666
           },
-          "trimmed_sharpe": -43.31490204745091
+          "v2_stage3": {
+            "failed_gates": [
+              "insufficient_history"
+            ],
+            "gate_version": "gates_v2",
+            "metrics": {
+              "cost_coverage_ratio": -1.8523018958416346,
+              "dsr": 2.7819484463765446e-05,
+              "ex_best_day_net": -0.0006843632661990284,
+              "net_sharpe_daily": -43.31490204745091,
+              "sr_2x_daily": -52.25121135699783,
+              "sr_delay1_daily": -28.278654417359213,
+              "top5_gp_share": 1.0,
+              "winsor_sharpe_2p5": -44.11797234014824
+            },
+            "track": null,
+            "val_years": 0.0015981735159817352,
+            "verdict": "REVISE",
+            "window_adequate": false
+          },
+          "v2_track": null,
+          "v2_verdict": "REVISE",
+          "window_underpowered": false,
+          "winsor_sharpe_2p5": -44.11797234014824
         },
-        "effective_trials_keff": 1,
-        "expected_max_sharpe_noise": 0,
+        "effective_trials_keff": 1.0,
+        "expected_max_sharpe_noise": 0.0,
         "gross_sharpe": -31.02388742624128,
-        "hit_rate": 0,
+        "hit_rate": 0.0,
         "hypothesis_id": "HYP-TINY",
         "ic_hac_tstat": null,
         "max_drawdown_pct": 0.06842183507127508,
@@ -537,7 +547,7 @@
         "net_sharpe": -43.31490204745091,
         "notes": "Simulated on TINY_V1; 2xCostSR=-52.25.",
         "param_neighbor_stability": null,
-        "profit_factor": 0,
+        "profit_factor": 0.0,
         "returns_sha256": "",
         "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
         "simulation_epoch": "ml4t_backtest_engine_v1",
@@ -552,7 +562,15 @@
         "total_trials_n": 1,
         "verdict": "REVISE"
       },
-      "returncode": 0,
+      "counts": {
+        "trials": 1,
+        "attempt_receipts": 1,
+        "screen_receipts": 0,
+        "selection_attempts": 0,
+        "spec_causality": 0,
+        "candidate_admissions": 1,
+        "candidate_operations": 1
+      },
       "screen": [],
       "selection": [],
       "trials": [
@@ -561,25 +579,96 @@
           "verdict": "REVISE",
           "stage_reached": "STAGE_3_STRESS",
           "returns_json": [
-            0,
-            0,
-            0,
-            -0.00004921763546505975,
-            -0.00003999812557820004,
-            0,
-            0,
+            0.0,
+            0.0,
+            0.0,
+            -4.921763546505975e-05,
+            -3.999812557820004e-05,
+            0.0,
+            0.0,
             -0.00011876879735706058,
-            -0.00003998699663565475,
-            0,
-            0,
+            -3.998699663565475e-05,
+            0.0,
+            0.0,
             -0.0003964491618406729,
-            -0.000039942549322380394,
-            0
+            -3.9942549322380394e-05,
+            0.0
           ],
           "returns_sha256": "509389b3719f3581997747a86c48bed395df013edf522453ea0df7d29a937627",
           "trial_number_in_hyp": 1
         }
-      ]
+      ],
+      "audit": {
+        "returncode": 1,
+        "payload": {
+          "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
+          "checks": {
+            "1_target_rebalance_alignment": {
+              "passed": false,
+              "label_horizon_bars": 2.0,
+              "evidence": "recorded",
+              "material_divergence": true,
+              "decision_divergence": false,
+              "decision_check_applicable": false,
+              "holding_divergence": true,
+              "holding_cadence_basis": "completed_epochs",
+              "declared_alignment": null,
+              "observed_rebalance_cadence_bars": 2.3333333333333335,
+              "observed_holding_cadence_bars": 1.0,
+              "observed_holding_completed_cadence_bars": 1.0,
+              "holding_completed_epochs": 6.0,
+              "holding_horizon_bars": 8.0,
+              "holding_beyond_label_horizon": false,
+              "declared_alignment_valid": {
+                "decision": null,
+                "holding": false
+              },
+              "blocking_dimensions": [
+                "holding"
+              ],
+              "reason": "observed holding cadence 1.00 bars diverges from declared holding horizon 8 (band 2.00-32.00) without declared alignment"
+            },
+            "2_outlier_sensitivity": {
+              "passed": false,
+              "winsor_sharpe_2p5": -44.82757876440278,
+              "top5_gp_share": 1.0,
+              "ex_best_day_net": -0.0006843632661990284,
+              "outlier_basis": "bar_short_window"
+            },
+            "3_point_in_time_causality": {
+              "passed": false
+            },
+            "4_fold_local_fitting": {
+              "passed": true,
+              "basis": "contract_integers",
+              "ml_trial": false,
+              "required_gap_bars": 4.0
+            },
+            "5_cost_and_latency_survival": {
+              "passed": false
+            },
+            "6_selection_bias_accounting": {
+              "passed": false,
+              "dsr_floor": 0.8,
+              "v2_track": null
+            }
+          },
+          "audit_passed": false,
+          "historical_checks_passed": false,
+          "verdict": "REJECTED",
+          "effective_eligibility": {
+            "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
+            "eligible": false,
+            "reason": "historical verdict REVISE is not candidate-for-qualification",
+            "historical_verdict": "REVISE",
+            "historical_audit_verdict": null,
+            "attempt_evidence_state": "FINALIZED",
+            "data_provenance": "verified_market",
+            "contract_id": "TINY_V1",
+            "dispositions": []
+          }
+        }
+      }
     }
   }
 }

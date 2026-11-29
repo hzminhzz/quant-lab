@@ -219,7 +219,10 @@ def test_deleted_dead_surfaces_and_centralized_gate_constants() -> None:
         "DSR_FLOOR",
         "IC_T_FLOOR",
         "AUDIT_DSR_FLOOR",
-        "TRIMMED_SHARPE_FLOOR",
+        "STAGE3_WINSOR_RETENTION",
+        "STAGE3_TOP5_GP_CAP",
+        "TRACK_A_DSR_FLOOR",
+        "TRACK_B_DSR_FLOOR",
         "NEIGHBOR_STABILITY_RATIO",
         "NEIGHBOR_MAX_SR_FLOOR",
         "HOLDOUT_SR_FLOOR",
@@ -330,11 +333,18 @@ def test_deleted_dead_surfaces_and_centralized_gate_constants() -> None:
         return names, cmp_floats
 
     runner_names, runner_floats = _func_names_and_compare_floats(Path(runner.__file__), "run_spec")
-    assert {"MIN_SR", "REVISE_SR_FLOOR", "SR2_FLOOR", "SRD_FLOOR", "DSR_FLOOR", "IC_T_FLOOR", "TRIMMED_SHARPE_FLOOR"} <= runner_names
+    assert {"IC_T_FLOOR", "STAGE3_MAX_PBO"} <= runner_names
     assert runner_floats.isdisjoint({0.5, 0.7, 0.8, 0.9, 1.0, 1.2, 2.0, -0.001, 0.0})
 
     audit_names, audit_floats = _func_names_and_compare_floats(Path(runner.__file__), "audit_run")
-    assert {"TRIMMED_SHARPE_FLOOR", "SR2_FLOOR", "SRD_FLOOR", "AUDIT_DSR_FLOOR"} <= audit_names
+    assert {
+        "STAGE3_TOP5_GP_CAP",
+        "STAGE3_WINSOR_RETENTION",
+        "SR2_FLOOR",
+        "SRD_FLOOR",
+        "TRACK_A_DSR_FLOOR",
+        "TRACK_B_DSR_FLOOR",
+    } <= audit_names
     assert audit_floats.isdisjoint({0.5, 0.7, 0.8, 0.9, 1.0, 1.2, 2.0, -0.001, 0.0})
 
     qual_names, qual_floats = _func_names_and_compare_floats(Path(qualify.__file__), "qualify_candidate")

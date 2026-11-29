@@ -206,8 +206,9 @@ def generate_positions(panel_df, contract, **kwargs):
     assert report.metrics["bar_profit_factor"] < 1.15
     assert report.metrics["profit_factor"] >= 1.15
     assert report.metrics["pf_basis"] == "closed_trade"
-    assert report.metrics["trimmed_sharpe"] is not None
-    assert report.metrics["trimmed_sharpe"] > 0.0
+    assert report.metrics["winsor_sharpe_2p5"] is not None
+    assert report.metrics["winsor_sharpe_2p5"] > 0.0
+    assert report.metrics["top5_gp_share"] <= 0.55
     assert report.passed is True
 
     # Always-in-market carry (< 2 closed episodes) uses holding_horizon PF and passes when horizon PF >= 1.15
@@ -268,8 +269,7 @@ def generate_positions(panel_df, contract, **kwargs):
     report = runner.run_stage1_screen(spec_path)
 
     assert report.passed is False
-    assert report.metrics["trimmed_sharpe"] is not None
-    assert report.metrics["trimmed_sharpe"] <= 0.0
+    assert report.metrics["top5_gp_share"] > 0.55
 
     with sqlite3.connect(tmp_path / "t07_falsifier_1b_registry.db") as conn:
         row = conn.execute(
@@ -278,7 +278,7 @@ def generate_positions(panel_df, contract, **kwargs):
     assert row is not None
     assert row[0] == "REJECT"
     diag = json.loads(row[1])
-    assert diag["trimmed_sharpe"] <= 0.0
+    assert diag["top5_gp_share"] > 0.55
 
 
 def test_falsifier_2_stage1_100_assets_20k_bars_sub5s_and_engine_free(
@@ -1111,11 +1111,11 @@ def test_falsifier_3_full_backtest_audit_qualify_engine_parity_and_fail_closed_l
     from warden.runner import calculate_metrics_from_returns, prepare_panel
 
     start = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
-    panel_df = _make_trending_panel(96, start=start)
+    panel_df = _make_trending_panel(144, start=start)
     val_start = start + timedelta(hours=12)
-    val_end = start + timedelta(hours=72)
+    val_end = start + timedelta(hours=120)
     holdout_start = val_end
-    holdout_end = start + timedelta(hours=96)
+    holdout_end = start + timedelta(hours=144)
 
     # Toggle position every 10 bars so closed trades exist and 2-point param_grid differs
     strat_src = """

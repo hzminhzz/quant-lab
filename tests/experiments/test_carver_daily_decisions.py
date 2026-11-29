@@ -80,7 +80,7 @@ def test_trial_record_states_gate_audit_and_no_falsification_claim(tmp_path):
     db = build_registry(tmp_path)
     text = render_one(tmp_path, db, audit_dir(tmp_path))
     assert "NOT QUALIFIED AT STAGE 3" in text
-    assert "deflated Sharpe probability 0.6630 < 0.9" in text
+    assert "deflated Sharpe probability 0.6630 < 0.8" in text
     assert "Status: `REJECTED` — failed `2_outlier_sensitivity`, `6_selection_bias_accounting`" in text
     assert "not falsified at Stage 1" in text
     assert "falsified at Stage 3" not in text
@@ -189,7 +189,7 @@ def test_report_disclosure_numbers_come_from_the_rows(tmp_path):
 
 
 def test_stage_gate_rules_match_the_runner():
-    assert stage3_failures(TRIAL) == ["deflated Sharpe probability 0.6630 < 0.9"]
+    assert stage3_failures(TRIAL) == ["deflated Sharpe probability 0.6630 < 0.8"]
     assert stage1_failures(json.loads(SCREEN["diagnostics_json"])) == [
         "profit factor 1.03 < 1.15", "trade edge 1.50 bps <= 1.5 x one-way cost (1.50 bps)",
         "bootstrap p 0.31 >= 0.05"]

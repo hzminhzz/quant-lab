@@ -25,7 +25,7 @@ from warden.contracts import (
     HypothesisSpec,
     load_contract,
 )
-from warden.gates import compute_hac_tstat
+from warden.gates import evaluate_stage1_cross_sectional_ml
 from warden.leakage import (
     LookaheadLeakageError,
     verify_fold_isolation,
@@ -266,8 +266,9 @@ def test_stage_1_reject_increments_raw_N_and_penalizes_DSR() -> None:
 
 def test_constant_ic_series_yields_zero_hac_tstat() -> None:
     """Degenerate zero-variance IC series must yield HAC t-stat == 0.0."""
-    const_t = compute_hac_tstat(np.full(50, 0.05))
-    assert const_t == 0.0
+    report = evaluate_stage1_cross_sectional_ml(np.full(50, 0.05))
+    assert report.passed is False
+    assert report.metrics["ic_hac_tstat"] == 0.0
 
 
 # ---------------------------------------------------------------------------

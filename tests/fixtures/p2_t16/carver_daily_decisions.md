@@ -2,7 +2,7 @@
 
 - **Contract**: `MULTI_ASSET_1D_V1`
 - **Verdict**: NOT QUALIFIED AT STAGE 3 — runner verdict `REVISE`
-- **Binding gate**: deflated Sharpe probability 0.6630 < 0.9
+- **Binding gate**: deflated Sharpe probability 0.6630 < 0.8
 - **Trial spend**: 1 of 3 — terminal, 2 unspent: no revision was preregistered and no admissible axis can be triggered by this strategy's parameters
 - **Registry status**: `ACTIVE` (the status column is not the verdict)
 
@@ -37,5 +37,5 @@ The audit verdict is an audit status, not the strategy verdict. Check 2 requires
 - Those criteria were **met**; the mechanism was not falsified at Stage 1. The Stage-3 outcome is `REVISE` / NOT QUALIFIED, which is a gate verdict, not a falsification.
 - The audit status is recorded separately and is not evidence that the mechanism has no edge.
 - Selection state this trial was judged under on `MULTI_ASSET_1D_V1`: `k_eff_gate` 11.6100, expected-max-Sharpe noise floor 1.0567 annualised, 17 unvectorized attempts. The unvectorized penalty is re-applied on top of the previous floor on every trial, so the gate ratchets.
-- Implied net Sharpe for DSR >= 0.9 under that floor: about 1.85 annualised (estimate, variance ~1, 806 bars).
+- Implied net Sharpe for DSR >= 0.8 under that floor: about 1.58 annualised (estimate, variance ~1, 806 bars).
 - Evidence window: the trial path evaluates `val_start`..`val_end` only (2023-01-01..2025-07-01, 806 bars). No production holdout was read.

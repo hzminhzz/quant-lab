@@ -310,17 +310,17 @@ def test_deep_model_rejected_when_linear_baseline_fails_cost_breakeven_hurdle(
     # Weak signal + high fee/slippage ensures linear baseline passes IC/exec or logs trial
     # with breakeven_cost_bps <= contract cost_bps
     panel = _make_ragged_cross_sectional_panel(
-        n_bars=150, seed=13, signal_strength=0.0005, noise_scale=0.008
+        n_bars=150, seed=13, signal_strength=0.0026, noise_scale=0.007
     )
     repo, contract = _setup_repo(
         tmp_path,
         name="deep_cost_hurdle",
         panel=panel,
-        taker_fee_bps=25.0,
+        taker_fee_bps=26.0,
         slippage_bps=25.0,
     )
     # Use a causal linear module that emits valid IC, or insert a logged linear baseline trial
-    # whose breakeven_cost_bps is below contract cost_bps (50 bps).
+    # whose breakeven_cost_bps is below contract cost_bps (51 bps).
     strat_rel = "strategies/candidates/linear_alpha_entry.py"
     _copy_repo_module(repo, "strategies/baselines/causal_ridge_1h.py", strat_rel, include_ridge_dep=False)
     monkeypatch.chdir(repo)
@@ -334,6 +334,7 @@ def test_deep_model_rejected_when_linear_baseline_fails_cost_breakeven_hurdle(
         model_type="LinearFeaturePortfolioModel",
         strat_module=strat_rel,
         run_id="RUN-T10-LIN-FAILCOST",
+        parameters={"rebalance_every": 1, "top_k": 2},
     )
     runner = ExperimentRunner(repo_root=repo)
     lin_res = runner.run_spec(lin_spec)

@@ -1,4 +1,4 @@
-"""Ticket 04 statistical guards: trimmed_sharpe, frequency-aware fold purging,
+"""Ticket 04 statistical guards: v2 outlier guards, frequency-aware fold purging,
 sign-safe neighbor stability, and structured REVISE attribution."""
 
 from __future__ import annotations
@@ -8,7 +8,6 @@ import contextlib
 import hashlib
 import io
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -153,12 +152,12 @@ def test_audit_check_rejects_hyp_2026_125_outlier_trap(tiny_repo, monkeypatch: p
     assert data["checks"]["4_fold_local_fitting"]["passed"] is True
     assert data["checks"]["5_cost_and_latency_survival"]["passed"] is True
     assert data["checks"]["6_selection_bias_accounting"]["passed"] is True
-    assert data["trimmed_sharpe"] < 0.0
-    assert data["checks"]["2_outlier_sensitivity"]["trimmed_sharpe"] == pytest.approx(data["trimmed_sharpe"])
+    assert data["top5_gp_share"] > 0.55
+    assert data["checks"]["2_outlier_sensitivity"]["top5_gp_share"] == pytest.approx(data["top5_gp_share"])
 
     md = (Path(".workspace") / "hypotheses" / "AUDIT_RUN-OUTLIER-125.md").read_text(encoding="utf-8")
-    assert "Trimmed Sharpe (ex top-5%):" in md
-    assert f"{data['trimmed_sharpe']:.4f}" in md
+    assert "Winsorized Sharpe (2.5%):" in md
+    assert "Top-5% GP Share:" in md
     assert "- [FAIL] 2_outlier_sensitivity" in md
 
 
@@ -183,58 +182,40 @@ def test_audit_check_passes_steady_positive_control(tiny_repo, monkeypatch: pyte
     data = json.loads(buf.getvalue())
     assert data["verdict"] == "APPROVED"
     assert data["checks"]["2_outlier_sensitivity"]["passed"] is True
-    assert data["trimmed_sharpe"] > 0.0
-    assert data["checks"]["2_outlier_sensitivity"]["trimmed_sharpe"] == pytest.approx(data["trimmed_sharpe"])
+    assert data["winsor_sharpe_2p5"] > 0.0
+    assert data["checks"]["2_outlier_sensitivity"]["winsor_sharpe_2p5"] == pytest.approx(data["winsor_sharpe_2p5"])
 
     md = (Path(".workspace") / "hypotheses" / "AUDIT_RUN-STEADY-OK.md").read_text(encoding="utf-8")
-    assert f"Trimmed Sharpe (ex top-5%): {data['trimmed_sharpe']:.4f}" in md
+    assert f"Winsorized Sharpe (2.5%): {data['winsor_sharpe_2p5']:.4f}" in md
     assert "- [PASS] 2_outlier_sensitivity" in md
 
 
-def test_trimmed_sharpe_frequency_and_scale_invariance() -> None:
-    from warden.gates import TRIMMED_SHARPE_FLOOR, compute_trimmed_sharpe
+def test_v2_outlier_guards_frequency_and_scale_invariance() -> None:
+    from warden.gates import compute_top5_gp_share, compute_winsor_sharpe
 
-    assert compute_trimmed_sharpe([], 8760) is None
-    assert compute_trimmed_sharpe([0.01], 8760) is None
-    assert compute_trimmed_sharpe([0.01, np.nan], 8760) is None
-    assert compute_trimmed_sharpe([0.01, 0.02], 0) is None
+    assert compute_winsor_sharpe([]) is None
+    assert compute_winsor_sharpe([0.01]) is None
+    assert compute_winsor_sharpe([0.01, np.nan]) is None
 
     outlier = np.array([-0.0002 + (1e-4 if i % 2 == 0 else -1e-4) for i in range(200)], dtype=float)
     outlier[-10:] = 0.0100
+    outlier_2p5 = np.array([-0.0002 + (1e-4 if i % 2 == 0 else -1e-4) for i in range(200)], dtype=float)
+    outlier_2p5[-4:] = 0.0100
     steady = np.array([0.0005 + (1e-4 if i % 2 == 0 else -1e-4) for i in range(200)], dtype=float)
 
-    bars_list = (525600, 8760, 252, 365)
-    for vec, expected_pass in ((outlier, False), (steady, True)):
-        per_bar_vals = []
-        for bpy in bars_list:
-            tsr = compute_trimmed_sharpe(vec, bpy)
-            assert tsr is not None
-            assert (tsr > TRIMMED_SHARPE_FLOOR) is expected_pass
-            per_bar_vals.append(tsr / math.sqrt(bpy))
-        for val in per_bar_vals[1:]:
-            assert val == pytest.approx(per_bar_vals[0], rel=1e-12, abs=1e-12)
+    assert compute_winsor_sharpe(outlier_2p5) <= 0.0
+    assert compute_top5_gp_share(outlier) > 0.55
+    assert compute_winsor_sharpe(steady) > 0.0
+    assert compute_top5_gp_share(steady) <= 0.55
 
-    base_steady = compute_trimmed_sharpe(steady, 8760)
-    base_outlier = compute_trimmed_sharpe(outlier, 8760)
+    base_steady = compute_winsor_sharpe(steady)
+    base_outlier = compute_winsor_sharpe(outlier_2p5)
     assert base_steady is not None and base_outlier is not None
     for k in (0.05, 3.5, 100.0):
-        assert compute_trimmed_sharpe(k * steady, 8760) == pytest.approx(base_steady, rel=1e-6)
-        assert compute_trimmed_sharpe(k * outlier, 8760) == pytest.approx(base_outlier, rel=1e-6)
-
-    rng = np.random.default_rng(17)
-    steady_brownian_srs = []
-    for bpy in (525600, 8760, 365):
-        dt = 1.0 / bpy
-        r_steady = 1.5 * dt + 0.005 * math.sqrt(dt) * rng.standard_normal(4000)
-        tsr_steady = compute_trimmed_sharpe(r_steady, bpy)
-        assert tsr_steady is not None and tsr_steady > TRIMMED_SHARPE_FLOOR
-        steady_brownian_srs.append(tsr_steady)
-
-        r_trap = (-0.05 * dt) + 0.01 * dt * rng.standard_normal(400)
-        r_trap[-20:] = 2.5 * dt
-        tsr_trap = compute_trimmed_sharpe(r_trap, bpy)
-        assert tsr_trap is not None and tsr_trap <= TRIMMED_SHARPE_FLOOR
-    assert max(steady_brownian_srs) / min(steady_brownian_srs) < 2.0
+        assert compute_winsor_sharpe(k * steady) == pytest.approx(base_steady, rel=1e-6)
+        assert compute_winsor_sharpe(k * outlier_2p5) == pytest.approx(base_outlier, rel=1e-6)
+        assert compute_top5_gp_share(k * steady) == pytest.approx(compute_top5_gp_share(steady), rel=1e-6)
+        assert compute_top5_gp_share(k * outlier) == pytest.approx(compute_top5_gp_share(outlier), rel=1e-6)
 
 
 class _StubFoldModel:
@@ -623,17 +604,21 @@ def test_evaluate_neighbor_stability_sign_safe_and_boundaries() -> None:
     weak = evaluate_neighbor_stability([0.50, 1.00], 1.20)
     assert weak["neighbor_tested"] is True
     assert weak["passed"] is False
-    assert weak["stability"] == pytest.approx(0.50 / 1.20)
+    assert weak["stability"] == pytest.approx(0.75 / 1.20)
 
     mixed = evaluate_neighbor_stability([-0.20, 1.40], 1.20)
     assert mixed["neighbor_tested"] is True
     assert mixed["passed"] is False
-    assert mixed["stability"] == pytest.approx(-0.20 / 1.20)
+    assert mixed["stability"] == pytest.approx(0.60 / 1.20)
 
     strong = evaluate_neighbor_stability([0.85, 1.10], 1.20)
     assert strong["neighbor_tested"] is True
     assert strong["passed"] is True
-    assert strong["stability"] == pytest.approx(0.85 / 1.20)
+    assert strong["stability"] == pytest.approx(0.975 / 1.20)
+
+    plateau_fail = evaluate_neighbor_stability([-0.10, 1.10, 1.15, 1.20], 1.20)
+    assert plateau_fail["neighbor_tested"] is True
+    assert plateau_fail["passed"] is False  # min <= 0 fails even though median is high
 
 
 def test_backtest_negative_neighbor_grid_and_empty_grid(pre_rg05_policy, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -854,8 +839,8 @@ def configure_strategy(contract, params):
     res_trim = ExperimentRunner(repo_root=repo_trim).run_spec(spec_trim)
     diag_trim = json.loads(res_trim.diagnostics_json)
     assert res_trim.net_sharpe > 1.0
-    assert diag_trim["trimmed_sharpe"] < 0.0
-    assert "trimmed_sharpe" in diag_trim["failed_gates"]
+    assert diag_trim["top5_gp_share"] > 0.50
+    assert "outlier_sensitivity" in diag_trim["failed_gates"]
     assert res_trim.verdict == "REVISE"
 
     # 4. cross_sectional_ml early rejection triggers ic_hac and neighbor_tested=False

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import logging
 import math
@@ -33,10 +32,13 @@ from ml4t.diagnostic.evaluation.stats import (
     rademacher_complexity,
     ras_sharpe_adjustment,
 )
-from ml4t.diagnostic.evaluation.trade_analysis import TradeAnalysis, TradeRecord
+from ml4t.diagnostic.evaluation.trade_analysis import TradeAnalysis
+from ml4t.diagnostic.splitters import CombinatorialCV
 
 from warden.contracts import EvaluationContract
-from warden.gates import annualised_sharpe, per_bar_sharpe
+from warden.diagnostics import extract_closed_trade_records
+from warden.gates import annualised_sharpe, per_bar_sharpe, resolve_evaluation_returns
+from warden_evidence.selection_alignment import utc_ns
 
 logger = logging.getLogger(__name__)
 
@@ -1066,6 +1068,59 @@ def _empty_trade_statistics() -> dict[str, Any]:
     }
 
 
+def compute_cpcv_pbo(
+    return_matrix: np.ndarray,
+    *,
+    label_horizon: int = 0,
+    embargo_size: int = 0,
+    max_combinations: int = 70,
+    random_state: int = 42,
+) -> dict[str, Any] | None:
+    """Compute Probability of Backtest Overfitting via native ``CombinatorialCV`` + ``compute_pbo``."""
+    mat = np.asarray(return_matrix, dtype=float)
+    if mat.ndim != 2 or mat.shape[1] < 2 or mat.shape[0] < 16 or not np.isfinite(mat).all():
+        return None
+    n_obs, n_strat = mat.shape
+    n_groups = max(b for b in (4, 6, 8) if n_obs >= b * 4)
+    n_test_groups = n_groups // 2
+    group_len = n_obs // n_groups
+    eff_horizon = min(max(0, int(label_horizon)), max(0, group_len // 3))
+    eff_embargo = min(max(0, int(embargo_size)), max(0, group_len // 4))
+
+    cv = CombinatorialCV(
+        n_groups=n_groups,
+        n_test_groups=n_test_groups,
+        label_horizon=eff_horizon,
+        embargo_size=eff_embargo,
+        max_combinations=max_combinations,
+        random_state=random_state,
+    )
+    is_rows: list[np.ndarray] = []
+    oos_rows: list[np.ndarray] = []
+    for is_idx, oos_idx in cv.split(mat):
+        if len(is_idx) < 4 or len(oos_idx) < 4:
+            continue
+        is_mat = mat[is_idx]
+        oos_mat = mat[oos_idx]
+        is_rows.append(np.asarray([per_bar_sharpe(is_mat[:, j]) for j in range(n_strat)], dtype=float))
+        oos_rows.append(
+            np.asarray([per_bar_sharpe(oos_mat[:, j]) for j in range(n_strat)], dtype=float)
+        )
+    if len(is_rows) < 2:
+        return None
+    full_srs = [per_bar_sharpe(mat[:, j]) for j in range(n_strat)]
+    pbo_res = compute_pbo(np.asarray(is_rows), np.asarray(oos_rows))
+    return _sanitize_json_value(
+        {
+            **asdict(pbo_res),
+            "n_blocks": n_groups,
+            "cpcv_purge_bars": eff_horizon,
+            "cpcv_embargo_bars": eff_embargo,
+            "sharpe_spread_per_period": float(max(full_srs) - min(full_srs)),
+        }
+    )
+
+
 def compute_engine_diagnostics(
     base_res: BacktestResult,
     net_returns: np.ndarray,
@@ -1075,29 +1130,27 @@ def compute_engine_diagnostics(
 ) -> dict[str, Any]:
     """Compute sanitized ml4t-diagnostic portfolio, trade, PBO, and RAS analytics."""
     ret_arr = np.asarray(net_returns, dtype=float)
+    ts_ns = utc_ns(val_ts) if len(val_ts) == len(ret_arr) and len(val_ts) > 0 else None
+    pa_rets, _, pa_ppy, pa_basis = resolve_evaluation_returns(
+        ret_arr,
+        timestamps_ns=ts_ns,
+        bars_per_year=contract.bars_per_year,
+        asset_class=contract.asset_class,
+    )
     pa_metrics = PortfolioAnalysis(
-        returns=ret_arr,
-        dates=val_ts,
-        periods_per_year=contract.bars_per_year,
+        returns=pa_rets,
+        dates=val_ts if pa_basis != "utc_day" else None,
+        periods_per_year=pa_ppy,
     ).compute_summary_stats()
     portfolio_analysis = _sanitize_json_value(pa_metrics.to_dict())
+    portfolio_analysis["basis"] = pa_basis
+    portfolio_analysis["periods_per_year"] = pa_ppy
 
-    closed_records = [
-        rec
-        for rec in base_res.to_trade_records()
-        if rec.get("status", "closed") == "closed"
-    ]
+    closed_records = extract_closed_trade_records(
+        base_res, min_timestamp=val_ts[0] if val_ts else None
+    )
     if closed_records:
-        recs: list[TradeRecord] = []
-        for rec in closed_records:
-            norm = dict(rec)
-            qty = norm.get("quantity")
-            if qty is not None and float(qty) < 0.0:
-                norm["quantity"] = abs(float(qty))
-                if not norm.get("direction"):
-                    norm["direction"] = "short"
-            recs.append(TradeRecord(**norm))
-        trade_stats = TradeAnalysis(recs).compute_statistics().model_dump()
+        trade_stats = TradeAnalysis(closed_records).compute_statistics().model_dump()
     else:
         trade_stats = _empty_trade_statistics()
     trade_analysis = _sanitize_json_value(trade_stats)
@@ -1139,25 +1192,10 @@ def compute_engine_diagnostics(
                 }
             )
 
-            n_blocks = max(b for b in (4, 6, 8) if n_bars >= b * 4)
-            usable = (n_bars // n_blocks) * n_blocks
-            blocks = np.split(mat[:usable], n_blocks, axis=0)
-            all_idx = set(range(n_blocks))
-            is_rows: list[np.ndarray] = []
-            oos_rows: list[np.ndarray] = []
-            for is_idx in itertools.combinations(range(n_blocks), n_blocks // 2):
-                oos_idx = tuple(sorted(all_idx - set(is_idx)))
-                is_mat = np.concatenate([blocks[i] for i in is_idx], axis=0)
-                oos_mat = np.concatenate([blocks[i] for i in oos_idx], axis=0)
-                is_rows.append(
-                    np.asarray([per_bar_sharpe(is_mat[:, j]) for j in range(n_strat)], dtype=float)
-                )
-                oos_rows.append(
-                    np.asarray([per_bar_sharpe(oos_mat[:, j]) for j in range(n_strat)], dtype=float)
-                )
-            pbo_res = compute_pbo(np.asarray(is_rows), np.asarray(oos_rows))
-            pbo_diag = _sanitize_json_value(
-                {**asdict(pbo_res), "n_blocks": n_blocks}
+            pbo_diag = compute_cpcv_pbo(
+                mat,
+                label_horizon=int(contract.label_horizon_bars),
+                embargo_size=int(contract.embargo_bars),
             )
 
     return {

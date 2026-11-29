@@ -999,7 +999,7 @@ def test_meta_overlay_helper_cvar_reduction_and_sharpe_degradation_guard() -> No
         bars_per_year=8760,
     )
     assert tail_report.passed is True
-    assert tail_report.metrics["cvar_99_reduction"] > 0.10
+    assert tail_report.metrics["cvar_95_reduction"] > 0.10
     assert tail_report.metrics["cvar_reduction_p_value"] < 0.05
 
     # Turnover reduction > 25% still fails if Sharpe degrades by more than 0.05

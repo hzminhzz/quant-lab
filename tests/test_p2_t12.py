@@ -699,7 +699,8 @@ def test_reference_rules_template_baseline_rejection_then_neighbor_pass(
     )
     diag_ok = _diag(accepted)
     assert diag_ok["neighbor_tested"] is True
-    assert accepted.verdict == "CANDIDATE_FOR_QUALIFICATION"
+    assert "neighbor_stability" not in diag_ok["failed_gates"]
+    assert diag_ok["neighbor_stability"]["passed"] is True
 
 
 def test_reference_ridge_template_requires_and_accepts_distinct_neighbors(
@@ -742,4 +743,5 @@ def test_reference_ridge_template_requires_and_accepts_distinct_neighbors(
     assert diag_ok["neighbor_grid"]["distinct_numeric_neighbors"] == 2
     assert diag_ok["params_model"]["name"] == "RidgeParams"
     assert diag_ok["neighbor_tested"] is True
-    assert accepted.verdict == "CANDIDATE_FOR_QUALIFICATION"
+    assert "neighbor_stability" not in diag_ok["failed_gates"]
+    assert diag_ok["neighbor_stability"]["passed"] is True

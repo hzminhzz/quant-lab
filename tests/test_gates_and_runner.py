@@ -8,10 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from ml4t.diagnostic.metrics import compute_ic_hac_stats
 
 from warden.contract_source import load_active_contract, load_recorded_contract
 from warden.gates import (
-    compute_hac_tstat,
     evaluate_stage1_cross_sectional_ml,
     evaluate_stage1_rules_ts,
 )
@@ -27,7 +27,7 @@ def test_hac_tstat_and_family_gates() -> None:
     # 1. HAC t-stat calculation
     rng = np.random.default_rng(42)
     sig = np.full(50, 0.05) + rng.normal(0, 0.01, 50)
-    t_val = compute_hac_tstat(sig)
+    t_val = float(compute_ic_hac_stats(sig, maxlags=5, kernel="bartlett")["t_stat"])
     assert t_val > 5.0
 
     # 2. cross_sectional_ml gate

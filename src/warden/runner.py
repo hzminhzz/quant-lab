@@ -29,10 +29,15 @@ from warden.contracts import (
     Stage1Report,
     canonical_json,
 )
-from warden.diagnostics import compute_shift_skill_pvalue, compute_trade_metrics
+from warden.diagnostics import (
+    compute_shift_skill_pvalue,
+    compute_trade_metrics,
+    extract_closed_trade_records,
+)
 from warden.engine_sim import (
     ExecutionDataError,  # noqa: F401
     analytical_1p5x_sharpe,
+    compute_cpcv_pbo,
     compute_engine_diagnostics,
     export_backtest_artifacts,
     extract_execution_policy,
@@ -40,16 +45,19 @@ from warden.engine_sim import (
 )
 from warden.evaluation import EvaluationKernel
 from warden.gates import (
-    DSR_FLOOR,
+    GATE_VERSION_V2,
     IC_T_FLOOR,
-    MIN_SR,
-    REVISE_SR_FLOOR,
-    SR2_FLOOR,
     SRD_FLOOR,
-    TRIMMED_SHARPE_FLOOR,
+    STAGE3_MAX_PBO,
+    STAGE3_TOP5_GP_CAP,
+    STAGE3_WINSOR_RETENTION,
+    TRACK_A_DSR_FLOOR,
+    TRACK_B_DSR_FLOOR,
     annualised_sharpe,
+    compute_cost_coverage_ratio,
     compute_cross_sectional_ic_for_screen,
-    compute_trimmed_sharpe,
+    compute_top5_gp_share,
+    compute_winsor_sharpe,
     empirical_holding_volatility,
     evaluate_neighbor_stability,
     evaluate_stage0_feasibility,
@@ -57,7 +65,9 @@ from warden.gates import (
     evaluate_stage1_cross_sectional_ml,
     evaluate_stage1_meta_overlay,
     evaluate_stage1_rules_ts,
+    evaluate_stage3_verdict_v2,
     measure_trading_cadence,
+    resolve_evaluation_returns,
 )
 from warden.market_data import (
     ROLE_EXPLORATORY,
@@ -66,6 +76,7 @@ from warden.market_data import (
     select_symbols,
 )
 from warden.params_model import (
+    EXEMPTION_PARAMETER_FREE,
     classify_numeric_neighbors,
     evaluate_neighbor_requirement,
     validate_strategy_params,
@@ -158,6 +169,20 @@ def _classify_model_tier(model_type: str, cfg: dict[str, Any], strat_mod: Any) -
     return "nonlinear", model_class
 
 
+def _sanitize_json_numbers(obj: Any) -> Any:
+    """Replace non-finite floats (inf/-inf/nan) with None before strict JSON serialization."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, np.floating):
+        v = float(obj)
+        return v if math.isfinite(v) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_numbers(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_numbers(v) for v in obj]
+    return obj
+
+
 def _trial_is_linear_baseline(
     row_model_type: str | None,
     row_strategy_name: str | None,
@@ -209,21 +234,150 @@ def funding_settlement_mask(timestamps: list, contract: EvaluationContract) -> n
 _funding_settlement_mask = funding_settlement_mask
 
 
+def _ml_stage1_panel_diagnostics(
+    predictions: pl.DataFrame,
+    forward_returns: pl.DataFrame,
+    contract: EvaluationContract,
+) -> tuple[int, list[float] | None, float | None]:
+    """Extract cross-section breadth, quintile means, and turnover cost for ML Stage 1."""
+    pred_col = "prediction_value" if "prediction_value" in predictions.columns else "prediction"
+    ret_col = "forward_return" if "forward_return" in forward_returns.columns else "forward_label"
+    if pred_col not in predictions.columns or ret_col not in forward_returns.columns:
+        return 20, None, None
+    joined = (
+        predictions.select("timestamp", "asset", pl.col(pred_col).cast(pl.Float64).alias("_pred"))
+        .join(
+            forward_returns.select(
+                "timestamp", "asset", pl.col(ret_col).cast(pl.Float64).alias("_ret")
+            ),
+            on=["timestamp", "asset"],
+            how="inner",
+        )
+        .filter(pl.col("_pred").is_finite() & pl.col("_ret").is_finite())
+        .sort("timestamp", "asset")
+    )
+    if joined.is_empty():
+        return 20, None, None
+    counts = joined.group_by("timestamp").len()["len"].to_numpy()
+    median_n = max(1, round(float(np.median(counts)))) if len(counts) else 1
+    if median_n < 5:
+        return median_n, None, None
+
+    n_q = 5
+    q_sums = np.zeros(n_q, dtype=float)
+    q_counts = np.zeros(n_q, dtype=int)
+    prev_top: set[str] | None = None
+    prev_bot: set[str] | None = None
+    turn_samples: list[float] = []
+
+    for group in joined.partition_by("timestamp", maintain_order=True):
+        if group.height < n_q:
+            continue
+        preds = group["_pred"].to_numpy()
+        rets = group["_ret"].to_numpy()
+        assets_g = group["asset"].to_list()
+        order = np.argsort(preds, kind="mergesort")
+        bins = np.array_split(order, n_q)
+        for q_idx, idx_arr in enumerate(bins):
+            if len(idx_arr) > 0:
+                q_sums[q_idx] += float(np.sum(rets[idx_arr]))
+                q_counts[q_idx] += len(idx_arr)
+        top_set = {assets_g[int(i)] for i in bins[-1]}
+        bot_set = {assets_g[int(i)] for i in bins[0]}
+        if prev_top is not None and prev_bot is not None and top_set and bot_set:
+            top_turn = 1.0 - len(top_set & prev_top) / max(1, len(top_set))
+            bot_turn = 1.0 - len(bot_set & prev_bot) / max(1, len(bot_set))
+            turn_samples.append(0.5 * (top_turn + bot_turn))
+        prev_top, prev_bot = top_set, bot_set
+
+    if not np.all(q_counts > 0):
+        return median_n, None, None
+    quantile_means = [float(q_sums[i] / q_counts[i]) for i in range(n_q)]
+    if not turn_samples:
+        return median_n, quantile_means, None
+    # One-way turnover on (+1 long top quintile, -1 short bottom quintile) is 4 * avg_turnover.
+    est_cost = 4.0 * float(np.mean(turn_samples)) * contract.total_one_way_cost_decimal()
+    return median_n, quantile_means, est_cost
+
+
+def _ml_prediction_variant_matrix(
+    predictions: pl.DataFrame,
+    forward_returns: pl.DataFrame,
+) -> np.ndarray | None:
+    """Build multi-quantile OOS portfolio return columns for CPCV PBO when param_grid is empty."""
+    pred_col = "prediction_value" if "prediction_value" in predictions.columns else "prediction"
+    ret_col = "forward_return" if "forward_return" in forward_returns.columns else "forward_label"
+    if pred_col not in predictions.columns or ret_col not in forward_returns.columns:
+        return None
+    joined = (
+        predictions.select("timestamp", "asset", pl.col(pred_col).cast(pl.Float64).alias("_pred"))
+        .join(
+            forward_returns.select(
+                "timestamp", "asset", pl.col(ret_col).cast(pl.Float64).alias("_ret")
+            ),
+            on=["timestamp", "asset"],
+            how="inner",
+        )
+        .filter(pl.col("_pred").is_finite() & pl.col("_ret").is_finite())
+        .sort("timestamp", "asset")
+    )
+    if joined.is_empty():
+        return None
+    rows: list[list[float]] = []
+    for group in joined.partition_by("timestamp", maintain_order=True):
+        n_g = group.height
+        if n_g < 4:
+            continue
+        preds = group["_pred"].to_numpy()
+        rets = group["_ret"].to_numpy()
+        order = np.argsort(preds, kind="mergesort")
+        k1 = max(1, n_g // 4)
+        k2 = max(1, n_g // 2)
+        r_q = float(np.mean(rets[order[-k1:]]) - np.mean(rets[order[:k1]])) * 0.5
+        r_h = float(np.mean(rets[order[-k2:]]) - np.mean(rets[order[:k2]])) * 0.5
+        centered = preds - float(np.mean(preds))
+        denom = float(np.sum(np.abs(centered)))
+        r_lin = float(np.dot(centered, rets) / denom) if denom > 1e-12 else 0.0
+        rows.append([r_q, r_h, r_lin])
+    if len(rows) < 16:
+        return None
+    return np.asarray(rows, dtype=float)
+
+
 def _evaluate_cs_ml_stage1(
     out: dict[str, Any], contract: EvaluationContract
 ) -> tuple[Stage1Report, np.ndarray | Sequence[float]]:
     ic_series = out.get("ic_series")
-    if ic_series is None and "predictions" in out and "forward_returns" in out:
+    preds = out.get("predictions")
+    fwds = out.get("forward_returns")
+    if ic_series is None and preds is not None and fwds is not None:
         ic_series = compute_cross_sectional_ic_for_screen(
-            out["predictions"], out["forward_returns"]
+            preds, fwds
         )
     if ic_series is None:
         raise ValueError(
             "cross_sectional_ml strategies must output 'ic_series' or ('predictions' and 'forward_returns')"
         )
+    ic_arr = np.asarray(ic_series, dtype=float)
+    finite_ic = ic_arr[np.isfinite(ic_arr)]
+    fold_ics: list[float] | None = None
+    if len(finite_ic) >= max(8, 2 * int(contract.n_folds)):
+        chunks = np.array_split(finite_ic, int(contract.n_folds))
+        fold_ics = [float(np.mean(c)) for c in chunks if len(c) > 0]
+
+    median_n = 20
+    quantile_returns: list[float] | None = None
+    est_cost: float | None = None
+    if isinstance(preds, pl.DataFrame) and isinstance(fwds, pl.DataFrame):
+        median_n, quantile_returns, est_cost = _ml_stage1_panel_diagnostics(preds, fwds, contract)
+
     report = evaluate_stage1_cross_sectional_ml(
         ic_series,
         label_horizon=contract.label_horizon_bars + contract.execution_delay_bars,
+        fold_ics=fold_ics,
+        quantile_returns=quantile_returns,
+        estimated_turnover_cost_per_rebalance=est_cost,
+        median_cross_section_n=median_n,
     )
     return report, ic_series
 
@@ -863,16 +1017,84 @@ class ExperimentRunner:
                "provenance_reason": dataset.reason, "causal_evidence_key": evidence}
         return res
 
+    def _active_book_daily_stats(
+        self,
+        contract: EvaluationContract,
+        candidate_eval_ret: np.ndarray,
+        eval_basis: str,
+        eval_ppy: int,
+        exclude_run_id: str,
+    ) -> tuple[float, float]:
+        """Return ``(max_abs_corr_to_book, book_sharpe_daily)`` across promoted/candidate peers."""
+        from warden_evidence.return_artifacts import ReturnArtifactError, read_return_stream
+
+        scope = self.registry.selection_scope(contract)
+        marks = ",".join("?" * len(scope.members))
+        with self.registry._connect() as conn:
+            rows = conn.execute(
+                "SELECT run_id, returns_parquet_path, returns_json FROM trials "
+                f"WHERE contract_id IN ({marks}) AND run_id != ? "
+                "AND verdict IN ('CANDIDATE_FOR_QUALIFICATION', 'PROMOTED', "
+                "'STANDALONE_CANDIDATE', 'PORTFOLIO_SLEEVE_CANDIDATE')",
+                (*scope.members, exclude_run_id),
+            ).fetchall()
+        if not rows or len(candidate_eval_ret) < 10:
+            return 0.0, 0.0
+        returns_root = self.registry.db_path.parent / "returns"
+        cand_sd = float(np.std(candidate_eval_ret, ddof=1))
+        if cand_sd <= 1e-12:
+            return 0.0, 0.0
+        peer_series: list[np.ndarray] = []
+        corrs: list[float] = []
+        for _rid, r_path, r_json in rows:
+            peer_vec: np.ndarray | None = None
+            if r_path:
+                try:
+                    art = read_return_stream(Path(r_path), returns_root)
+                    p_eval, _, _, p_basis = resolve_evaluation_returns(
+                        art.net_returns,
+                        timestamps_ns=art.timestamps_ns,
+                        bars_per_year=contract.bars_per_year,
+                        asset_class=contract.asset_class,
+                    )
+                    if p_basis == eval_basis and len(p_eval) == len(candidate_eval_ret):
+                        peer_vec = p_eval
+                except (ReturnArtifactError, OSError, ValueError):
+                    peer_vec = None
+            if peer_vec is None and r_json and r_json != "[]":
+                try:
+                    raw_vec = np.asarray(json.loads(r_json), dtype=float)
+                except (TypeError, ValueError):
+                    raw_vec = np.empty(0)
+                if len(raw_vec) == len(candidate_eval_ret) and np.isfinite(raw_vec).all():
+                    peer_vec = raw_vec
+            if peer_vec is None or float(np.std(peer_vec, ddof=1)) <= 1e-12:
+                continue
+            c_val = float(np.corrcoef(candidate_eval_ret, peer_vec)[0, 1])
+            if math.isfinite(c_val):
+                corrs.append(abs(c_val))
+                peer_series.append(peer_vec)
+        if not peer_series:
+            return 0.0, 0.0
+        book = np.mean(np.column_stack(peer_series), axis=1)
+        return max(corrs), annualised_sharpe(book, eval_ppy)
+
     def audit_run(self, run_id: str) -> dict:
         """Run and persist the six checks against the original trial evidence."""
         from warden.gates import (
-            AUDIT_DSR_FLOOR,
+            SLEEVE_SR2_FLOOR,
+            SLEEVE_SR2_RATIO,
             SR2_FLOOR,
-            SRD_FLOOR,
-            TRIMMED_SHARPE_FLOOR,
-            compute_trimmed_sharpe,
+            STAGE3_TOP5_GP_CAP,
+            STAGE3_WINSOR_RETENTION,
+            TRACK_A_DSR_FLOOR,
+            TRACK_B_DSR_FLOOR,
+            annualised_sharpe,
+            compute_top5_gp_share,
+            compute_winsor_sharpe,
             evaluate_cadence_alignment,
             evaluate_fold_isolation_evidence,
+            resolve_evaluation_returns,
         )
         with self.registry._connect() as conn:
             t = conn.execute("SELECT * FROM trials WHERE run_id = ?", (run_id,)).fetchone()
@@ -896,6 +1118,7 @@ class ExperimentRunner:
             diag.get("cadence_evidence"),
             label_horizon_bars=contract.label_horizon_bars,
             execution_protocol=diag.get("execution_protocol"),
+            strategy_family=trial.get("strategy_family"),
         )
         fold_evidence = evaluate_fold_isolation_evidence(
             family=trial.get("strategy_family"),
@@ -904,48 +1127,136 @@ class ExperimentRunner:
             contract=contract,
         )
         r_path = self.repo_root / (trial.get("returns_parquet_path") or "")
-        trimmed_sharpe: float | None = None
+        winsor_sharpe: float | None = None
+        top5_gp_share: float | None = None
+        ex_best_day_net: float | None = None
+        outlier_basis = "unavailable"
+        outlier_ok = False
         if r_path.is_file():
-            # A return artifact is Warden's own simulation output, not market data: it is read
-            # through the narrowed return-artifact reader (registry/returns only), never through
-            # the market gateway and never with a bare pl.read_parquet.
-            from warden_evidence.return_artifacts import read_return_artifact
+            # Return artifacts live under registry/returns only and are read via the narrowed
+            # return-artifact reader (never MarketDataGateway and never bare pl.read_parquet).
+            from warden_evidence.return_artifacts import read_return_stream
 
-            r_series = read_return_artifact(
+            stream = read_return_stream(
                 r_path, self.registry.db_path.parent / "returns"
-            ).to_numpy()
-            trimmed_sharpe = compute_trimmed_sharpe(r_series, contract.bars_per_year)
-        trimmed_ok = (trimmed_sharpe is not None) and (trimmed_sharpe > TRIMMED_SHARPE_FLOOR)
+            )
+            eval_ret, eval_active, eval_ppy, outlier_basis = resolve_evaluation_returns(
+                stream.net_returns,
+                timestamps_ns=stream.timestamps_ns,
+                bars_per_year=contract.bars_per_year,
+                asset_class=contract.asset_class,
+            )
+            if len(eval_ret) >= 2:
+                eval_sr = annualised_sharpe(eval_ret, eval_ppy)
+                winsor_sharpe = compute_winsor_sharpe(
+                    eval_ret, active_mask=eval_active, periods_per_year=eval_ppy
+                )
+                top5_gp_share = compute_top5_gp_share(eval_ret, active_mask=eval_active)
+                ex_best_day_net = float(np.sum(eval_ret) - np.max(eval_ret))
+                outlier_ok = (
+                    (winsor_sharpe is not None)
+                    and (winsor_sharpe > SRD_FLOOR)
+                    and (winsor_sharpe >= STAGE3_WINSOR_RETENTION * max(eval_sr, 0.0))
+                    and (top5_gp_share <= STAGE3_TOP5_GP_CAP)
+                    and (ex_best_day_net > SRD_FLOOR)
+                )
+        trade_analysis = diag.get("trade_analysis")
+        if isinstance(trade_analysis, dict) and int(trade_analysis.get("n_trades") or 0) >= 20:
+            t_total = trade_analysis.get("total_pnl")
+            t_max = trade_analysis.get("max_pnl")
+            if t_total is not None and t_max is not None:
+                outlier_ok = outlier_ok and (float(t_total) - float(t_max) > SRD_FLOOR)
+
+        v2_s3 = diag.get("v2_stage3") if isinstance(diag.get("v2_stage3"), dict) else {}
+        v2_metrics = v2_s3.get("metrics") if isinstance(v2_s3.get("metrics"), dict) else {}
+        v2_track = diag.get("v2_track") or v2_s3.get("track")
+        is_sleeve = v2_track in {"TRACK_B_SLEEVE", "sleeve"}
+        raw_sr2 = (
+            v2_metrics.get("sr_2x_daily")
+            if v2_metrics.get("sr_2x_daily") is not None
+            else v2_s3.get("sr_2x_daily")
+        )
+        raw_srd = (
+            v2_metrics.get("sr_delay1_daily")
+            if v2_metrics.get("sr_delay1_daily") is not None
+            else v2_s3.get("sr_delay1_daily")
+        )
+        raw_net_sr = (
+            v2_metrics.get("net_sharpe_daily")
+            if v2_metrics.get("net_sharpe_daily") is not None
+            else v2_s3.get("net_sharpe_daily")
+        )
+        sr_2x_audit = float(
+            raw_sr2 if raw_sr2 is not None else trial.get("stress_2x_cost_sharpe", -1.0)
+        )
+        sr_delay_audit = float(
+            raw_srd if raw_srd is not None else trial.get("delay_plus1_sharpe", -1.0)
+        )
+        net_sr_trial = float(trial.get("net_sharpe", 0.0))
+        net_sr_for_floor = float(raw_net_sr if raw_net_sr is not None else net_sr_trial)
+        cost_2x_floor = (
+            max(SLEEVE_SR2_FLOOR, SLEEVE_SR2_RATIO * max(net_sr_for_floor, SRD_FLOOR))
+            if is_sleeve
+            else SR2_FLOOR
+        )
+        dsr_floor = TRACK_B_DSR_FLOOR if is_sleeve else TRACK_A_DSR_FLOOR
+        candidate_verdicts = {
+            "CANDIDATE_FOR_QUALIFICATION",
+            "STANDALONE_CANDIDATE",
+            "PORTFOLIO_SLEEVE_CANDIDATE",
+            "OVERLAY_CANDIDATE",
+        }
 
         c = {
-            "1_target_rebalance_alignment": trial.get("stage_reached") in {"STAGE_2_BACKTEST", "STAGE_3_STRESS"} and bool(cadence["passed"]),
-            "2_outlier_sensitivity": trimmed_ok and trial.get("net_sharpe", TRIMMED_SHARPE_FLOOR) > TRIMMED_SHARPE_FLOOR and trial.get("verdict") == "CANDIDATE_FOR_QUALIFICATION",
+            "1_target_rebalance_alignment": (
+                trial.get("stage_reached") in {"STAGE_2_BACKTEST", "STAGE_3_STRESS"}
+                and bool(cadence["passed"])
+            ),
+            "2_outlier_sensitivity": (
+                outlier_ok and (net_sr_trial > SRD_FLOOR) and (trial.get("verdict") in candidate_verdicts)
+            ),
             "3_point_in_time_causality": has_causal_proof and contract.execution_delay_bars >= 1,
             "4_fold_local_fitting": bool(fold_evidence["passed"]),
-            "5_cost_and_latency_survival": (trial.get("stress_2x_cost_sharpe", -1.0) > SR2_FLOOR) and (trial.get("delay_plus1_sharpe", -1.0) > SRD_FLOOR),
-            "6_selection_bias_accounting": (trial.get("total_trials_n", 0) >= 1) and (trial.get("deflated_sharpe_prob", 0.0) >= AUDIT_DSR_FLOOR),
+            "5_cost_and_latency_survival": (
+                (sr_2x_audit >= cost_2x_floor if is_sleeve else sr_2x_audit > SR2_FLOOR)
+                and (sr_delay_audit > SRD_FLOOR)
+            ),
+            "6_selection_bias_accounting": (
+                (trial.get("total_trials_n", 0) >= 1)
+                and (trial.get("deflated_sharpe_prob", 0.0) >= dsr_floor)
+            ),
         }
         historical_passed = all(c.values())
         approved = historical_passed and eligibility["eligible"]
         verdict = "APPROVED" if approved else ("REVOKED_INELIGIBLE" if historical_passed else "REJECTED")
         self.registry.record_audit(run_id, trial["contract_id"], verdict, c, eligibility["reason"])
         checks = {k: {"passed": v} for k, v in c.items()}
-        checks["2_outlier_sensitivity"]["trimmed_sharpe"] = trimmed_sharpe
+        checks["2_outlier_sensitivity"].update(
+            winsor_sharpe_2p5=winsor_sharpe,
+            top5_gp_share=top5_gp_share,
+            ex_best_day_net=ex_best_day_net,
+            outlier_basis=outlier_basis,
+        )
         checks["1_target_rebalance_alignment"].update(cadence)
         checks["4_fold_local_fitting"].update(fold_evidence)
+        checks["6_selection_bias_accounting"]["dsr_floor"] = dsr_floor
+        checks["6_selection_bias_accounting"]["v2_track"] = v2_track
 
         simulation_epoch = trial.get("simulation_epoch")
         portfolio_analysis = diag.get("portfolio_analysis")
-        trade_analysis = diag.get("trade_analysis")
         pbo_diag = diag.get("pbo")
         ras_diag = diag.get("ras")
         engine_artifacts = diag.get("engine_artifacts")
 
         audit = {
             "run_id": run_id,
+            "gate_version": GATE_VERSION_V2,
             "simulation_epoch": simulation_epoch,
             "checks": checks,
-            "trimmed_sharpe": trimmed_sharpe,
+            "winsor_sharpe_2p5": winsor_sharpe,
+            "top5_gp_share": top5_gp_share,
+            "ex_best_day_net": ex_best_day_net,
+            "outlier_basis": outlier_basis,
             "portfolio_analysis": portfolio_analysis,
             "trade_analysis": trade_analysis,
             "pbo": pbo_diag,
@@ -958,7 +1269,9 @@ class ExperimentRunner:
         }
         out = self.repo_root / ".workspace" / "hypotheses" / f"AUDIT_{run_id}.md"
         out.parent.mkdir(parents=True, exist_ok=True)
-        trimmed_line = f"{trimmed_sharpe:.4f}" if trimmed_sharpe is not None else "N/A"
+        winsor_line = f"{winsor_sharpe:.4f}" if winsor_sharpe is not None else "N/A"
+        top5_line = f"{top5_gp_share:.4f}" if top5_gp_share is not None else "N/A"
+        ex_best_line = f"{ex_best_day_net:.6f}" if ex_best_day_net is not None else "N/A"
         extra_lines: list[str] = []
         if simulation_epoch:
             extra_lines.append(f"Simulation epoch: {simulation_epoch}")
@@ -995,7 +1308,8 @@ class ExperimentRunner:
         out.write_text(
             f"# 6-Check Audit: {run_id}\nVerdict: {verdict}\n"
             f"Effective eligibility: {eligibility['eligible']} ({eligibility['reason']})\n"
-            f"Trimmed Sharpe (ex top-5%): {trimmed_line}\n"
+            f"Winsorized Sharpe (2.5%): {winsor_line} | "
+            f"Top-5% GP Share: {top5_line} | Ex-Best-Day Net: {ex_best_line}\n"
             + extra_block
             + "\n".join(f"- [{ 'PASS' if v else 'FAIL' }] {k}" for k, v in c.items()) + "\n"
         )
@@ -1422,11 +1736,14 @@ class ExperimentRunner:
                     float(np.mean(simulation.turnover) * market.bars_per_year), market.bars_per_year,
                     parent_run_id=parent["run_id"],
                     parent_data_sha256=parent.get("data_snapshot_sha256", ""),
-                    child_data_sha256=dataset.sha256)
+                    child_data_sha256=dataset.sha256,
+                    timestamps_ns=utc_ns(ts[window]),
+                    asset_class=contract.asset_class)
                 returns, timestamps = simulation.net_returns, ts[window]
             elif family == "cross_sectional_ml":
                 report, returns = _evaluate_cs_ml_stage1(output, contract)
             elif family == "rules_ts":
+                closed_pnls_s1: list[float] | None = None
                 if simulation is None:
                     quote_returns, funding, funding_mask = simulation_inputs(panel, contract, ts, assets)
                     legacy = simulate_positions(
@@ -1435,9 +1752,18 @@ class ExperimentRunner:
                     net, gross, positions = legacy["net_returns"], legacy["gross_returns"], legacy["positions"]
                 else:
                     net, gross, positions = simulation.net_returns, simulation.gross_returns, simulation.positions
+                    s1_trades = extract_closed_trade_records(
+                        simulation.backtest_result, min_timestamp=ts[window][0]
+                    )
+                    if len(s1_trades) >= 20:
+                        closed_pnls_s1 = [float(r.pnl) for r in s1_trades]
                 report = evaluate_stage1_rules_ts(
                     net, gross, contract.total_one_way_cost_decimal(), positions,
-                    bars_per_year=market.bars_per_year, holding_horizon_bars=hyp.expected_holding_bars)
+                    bars_per_year=market.bars_per_year,
+                    holding_horizon_bars=hyp.expected_holding_bars,
+                    timestamps_ns=utc_ns(ts[window]),
+                    asset_class=contract.asset_class,
+                    closed_trade_pnls=closed_pnls_s1)
                 returns, timestamps = net, ts[window]
             else:
                 raise ValueError(f"Unsupported strategy_family '{family}' for Stage 1 screen")
@@ -1447,7 +1773,12 @@ class ExperimentRunner:
             outcome="PASS" if report.passed else "REJECT", strategy_family=family,
             strategy_module=module, parameters=params, data_provenance=dataset.provenance,
             returns=returns, timestamps=timestamps,
-            diagnostics={**report.metrics, "notes": report.notes, "dataset": dataset.to_dict()},
+            diagnostics=_sanitize_json_numbers({
+                "gate_version": GATE_VERSION_V2,
+                **report.metrics,
+                "notes": report.notes,
+                "dataset": dataset.to_dict(),
+            }),
             screen_key=screen_key, simulation_epoch=ENGINE_SIMULATION_EPOCH)
         return report
 
@@ -1587,6 +1918,21 @@ class ExperimentRunner:
                     f"'{strat_name}' declares signal_delay_bars={declared_delay} while Warden already "
                     f"applies execution_delay_bars={contract.execution_delay_bars}; signals must not be pre-lagged.")
 
+            declared_alignment = params.get("label_horizon_alignment")
+            early_tape_diag = {
+                "execution_protocol": protocol,
+                "cadence_evidence": {
+                    **measure_trading_cadence(sim1.positions),
+                    "label_horizon_bars": float(contract.label_horizon_bars),
+                    "expected_holding_bars": float(hyp.expected_holding_bars),
+                    "declared_alignment": (
+                        dict(declared_alignment) if isinstance(declared_alignment, dict) else None
+                    ),
+                    "measured_on": "evaluation_tape_positions",
+                },
+                "fold_isolation": sim1.fold_isolation,
+            }
+
             mean_ic, ic_hac_t = None, None
             if family == "cross_sectional_ml":
                 s1, ic_series = _evaluate_cs_ml_stage1(sim1.strategy_output(), contract)
@@ -1602,6 +1948,7 @@ class ExperimentRunner:
                         gate_payload={"metrics": s1.metrics, "notes": s1.notes,
                                       "vector": np.asarray(ic_series, dtype=float).tolist()},
                         mean_ic=mean_ic, ic_hac_t=ic_hac_t,
+                        extra_diag=early_tape_diag,
                     )
 
             net_ret, gross_ret, turnover = sim1.net_returns, sim1.gross_returns, sim1.turnover
@@ -1615,8 +1962,22 @@ class ExperimentRunner:
                     utc_ns(panel_validation_ts), net_ret, utc_ns(validation_ts)
                 )
             m = calculate_metrics_from_returns(gross_ret, net_ret, turnover, bpy)
-            m.update(compute_trade_metrics(sim1.positions, net_ret, ret_p["long"][v_slice],
-                                           bpy, contract.total_one_way_cost_decimal()))
+            m.update(
+                compute_trade_metrics(
+                    sim1.positions,
+                    net_ret,
+                    ret_p["long"][v_slice],
+                    bpy,
+                    contract.total_one_way_cost_decimal(),
+                    backtest_result=sim1.backtest_result,
+                    min_timestamp=panel_validation_ts[0],
+                )
+            )
+            panel_ts_ns = utc_ns(panel_validation_ts)
+            closed_recs = extract_closed_trade_records(
+                sim1.backtest_result, min_timestamp=panel_validation_ts[0]
+            )
+            closed_pnls = [float(r.pnl) for r in closed_recs] if len(closed_recs) >= 20 else None
 
             s1_rules = (
                 evaluate_stage1_rules_ts(
@@ -1626,6 +1987,9 @@ class ExperimentRunner:
                     sim1.positions,
                     bars_per_year=bpy,
                     holding_horizon_bars=hyp.expected_holding_bars,
+                    timestamps_ns=panel_ts_ns,
+                    asset_class=contract.asset_class,
+                    closed_trade_pnls=closed_pnls,
                 )
                 if family == "rules_ts"
                 else None
@@ -1642,6 +2006,8 @@ class ExperimentRunner:
                     parent_run_id=parent_stream["run_id"],
                     parent_data_sha256=parent_stream.get("data_snapshot_sha256", ""),
                     child_data_sha256=data_sha,
+                    timestamps_ns=panel_ts_ns,
+                    asset_class=contract.asset_class,
                 )
                 if not s1_meta.passed:
                     return self._record_early_rejection(
@@ -1657,6 +2023,7 @@ class ExperimentRunner:
                             "parent_run_id": parent_stream["run_id"],
                         },
                         metrics=m, returns_vec=selection_net, returns_timestamps=validation_ts,
+                        extra_diag=early_tape_diag,
                     )
 
             comparison = None
@@ -1741,7 +2108,6 @@ class ExperimentRunner:
             neighbor_report = evaluate_neighbor_stability(neighbor_sharpes, m["net_sharpe"])
             neighbor_report["distinct_numeric_neighbors"] = neighbor_grid.distinct_numeric
             stability = neighbor_report["stability"]
-            trimmed_sr = compute_trimmed_sharpe(net_ret, bpy)
 
             artifacts_dir = (
                 self.registry.db_path.parent
@@ -1764,6 +2130,19 @@ class ExperimentRunner:
                 contract,
                 grid_return_matrix=grid_mat,
             )
+            if (
+                protocol == "causal_model"
+                and engine_diag.get("pbo") is None
+                and isinstance(sim1.predictions, pl.DataFrame)
+                and isinstance(sim1.forward_returns, pl.DataFrame)
+            ):
+                ml_var_mat = _ml_prediction_variant_matrix(sim1.predictions, sim1.forward_returns)
+                if ml_var_mat is not None:
+                    engine_diag["pbo"] = compute_cpcv_pbo(
+                        ml_var_mat,
+                        label_horizon=int(contract.label_horizon_bars),
+                        embargo_size=int(contract.embargo_bars),
+                    )
 
             hist = self.registry.selection_history(
                 contract.contract_id, len(validation_ts), simulation_epoch=simulation_epoch,
@@ -1791,8 +2170,138 @@ class ExperimentRunner:
             self.registry.update_search_floor(contract.contract_id, report["k_eff_gate"],
                                              report["expected_max_sharpe_noise"])
             dsr_p, exp_max, k_eff = report["probability"], report["expected_max_sharpe_noise"], report["k_eff_gate"]
+
+            eval_net, eval_active, eval_ppy, eval_basis = resolve_evaluation_returns(
+                net_ret,
+                timestamps_ns=panel_ts_ns,
+                positions=sim1.positions,
+                bars_per_year=bpy,
+                asset_class=contract.asset_class,
+            )
+            eval_2x, _, _, _ = resolve_evaluation_returns(
+                sim2.net_returns,
+                timestamps_ns=panel_ts_ns,
+                bars_per_year=bpy,
+                asset_class=contract.asset_class,
+            )
+            eval_d1, _, _, _ = resolve_evaluation_returns(
+                sim_d.net_returns,
+                timestamps_ns=panel_ts_ns,
+                bars_per_year=bpy,
+                asset_class=contract.asset_class,
+            )
+            sr_2x_eval = annualised_sharpe(eval_2x, eval_ppy)
+            sr_delay1_eval = annualised_sharpe(eval_d1, eval_ppy)
+            eval_nb_sharpes: list[float] = []
+            for idx in neighbor_grid.evaluated_indices:
+                nb_eval, _, _, _ = resolve_evaluation_returns(
+                    grid_returns_list[idx + 1],
+                    timestamps_ns=panel_ts_ns,
+                    bars_per_year=bpy,
+                    asset_class=contract.asset_class,
+                )
+                eval_nb_sharpes.append(annualised_sharpe(nb_eval, eval_ppy))
+
+            ccr = compute_cost_coverage_ratio(gross_ret, net_ret)
+            winsor_sr = compute_winsor_sharpe(
+                eval_net, active_mask=eval_active, periods_per_year=eval_ppy
+            )
+            top5_gp_share = compute_top5_gp_share(eval_net, active_mask=eval_active)
+            ex_best_day_net = float(np.sum(eval_net) - np.max(eval_net)) if len(eval_net) >= 2 else 0.0
+            max_abs_corr, book_sharpe = self._active_book_daily_stats(
+                contract, eval_net, eval_basis, eval_ppy, exclude_run_id=run_id
+            )
+            pbo_diag = engine_diag.get("pbo")
+            pbo_for_gate: float | None = None
+            if (
+                protocol == "causal_model"
+                and isinstance(pbo_diag, dict)
+                and pbo_diag.get("pbo") is not None
+                and float(pbo_diag.get("sharpe_spread_per_period") or 0.0) > 1e-3
+            ):
+                pbo_for_gate = float(pbo_diag["pbo"])
+
+            parent_metrics_v2: dict[str, Any] | None = None
+            if family == "meta_overlay" and parent_stream is not None:
+                p_eval, _, _, _ = resolve_evaluation_returns(
+                    parent_stream["net_returns"],
+                    timestamps_ns=panel_ts_ns if len(parent_stream["net_returns"]) == len(panel_ts_ns) else None,
+                    bars_per_year=bpy,
+                    asset_class=contract.asset_class,
+                )
+                parent_metrics_v2 = {
+                    "net_sharpe_daily": annualised_sharpe(p_eval, eval_ppy),
+                    "annualized_turnover": float(parent_stream["annualized_turnover"]),
+                    "max_drawdown_pct": float(parent_stream["max_drawdown_pct"]),
+                }
+                if parent_stream.get("sr_2x_daily") is not None or parent_stream.get("stress_2x_cost_sharpe") is not None:
+                    parent_metrics_v2["sr_2x_daily"] = float(
+                        parent_stream["sr_2x_daily"]
+                        if parent_stream.get("sr_2x_daily") is not None
+                        else parent_stream["stress_2x_cost_sharpe"]
+                    )
+                if parent_stream.get("sr_delay1_daily") is not None or parent_stream.get("delay_plus1_sharpe") is not None:
+                    parent_metrics_v2["sr_delay1_daily"] = float(
+                        parent_stream["sr_delay1_daily"]
+                        if parent_stream.get("sr_delay1_daily") is not None
+                        else parent_stream["delay_plus1_sharpe"]
+                    )
+            s1_passed_all = (
+                (s1_rules is None or s1_rules.passed)
+                and (s1_carry is None or s1_carry.passed)
+                and (s1_meta is None or s1_meta.passed)
+            )
             retrospective = hyp.is_retrospective_for(contract)
+            if len(eval_net) < 20 or not np.isfinite(eval_net).all():
+                v2_stage3 = {
+                    "gate_version": GATE_VERSION_V2,
+                    "verdict": "REVISE",
+                    "track": None,
+                    "window_adequate": False,
+                    "val_years": float(len(eval_net)) / float(max(1, eval_ppy)),
+                    "failed_gates": ["insufficient_history"],
+                    "metrics": {
+                        "net_sharpe_daily": (
+                            annualised_sharpe(eval_net, eval_ppy) if len(eval_net) >= 2 else 0.0
+                        ),
+                        "dsr": float(dsr_p),
+                        "sr_2x_daily": float(sr_2x_eval),
+                        "sr_delay1_daily": float(sr_delay1_eval),
+                        "cost_coverage_ratio": float(ccr),
+                        "winsor_sharpe_2p5": compute_winsor_sharpe(
+                            eval_net, active_mask=eval_active, periods_per_year=eval_ppy
+                        ),
+                        "top5_gp_share": compute_top5_gp_share(eval_net, active_mask=eval_active),
+                        "ex_best_day_net": (
+                            float(np.sum(eval_net) - np.max(eval_net)) if len(eval_net) >= 2 else 0.0
+                        ),
+                    },
+                }
+            else:
+                v2_stage3 = evaluate_stage3_verdict_v2(
+                    strategy_family=family,
+                    daily_net_returns=eval_net,
+                    cost_coverage_ratio=ccr,
+                    dsr_prob=dsr_p,
+                    sr_2x_daily=sr_2x_eval,
+                    sr_delay1_daily=sr_delay1_eval,
+                    periods_per_year=eval_ppy,
+                    active_day_mask=eval_active,
+                    neighbor_sharpes=eval_nb_sharpes,
+                    parameter_free=(neighbor_requirement["exemption"] == EXEMPTION_PARAMETER_FREE),
+                    closed_trade_pnls=closed_pnls,
+                    max_abs_corr_to_book=max_abs_corr,
+                    book_sharpe_daily=book_sharpe,
+                    pbo=pbo_for_gate,
+                    stage1_passed=s1_passed_all,
+                    market_eligible=dataset.eligible_market,
+                    retrospective_replication_only=retrospective,
+                    parent_metrics=parent_metrics_v2,
+                )
+
             diag = {"dataset": dataset, "family_key": family_key,
+                    "gate_version": GATE_VERSION_V2,
+                    "eval_clock_basis": eval_basis,
                     "retrospective_replication_only": retrospective,
                     "source_published_at": hyp.source_published_at,
                     "execution_protocol": protocol,
@@ -1852,7 +2361,14 @@ class ExperimentRunner:
                 # Explicit, machine-readable exemption label; its presence is the
                 # only thing that lets an untested neighbor axis qualify.
                 diag["neighbor_exemption"] = neighbor_requirement["exemption"]
-            diag["trimmed_sharpe"] = trimmed_sr
+            diag["cost_coverage_ratio"] = ccr
+            diag["winsor_sharpe_2p5"] = winsor_sr
+            diag["top5_gp_share"] = top5_gp_share
+            diag["ex_best_day_net"] = ex_best_day_net
+            diag["max_abs_corr_to_book"] = max_abs_corr
+            diag["v2_stage3"] = v2_stage3
+            diag["v2_verdict"] = str(v2_stage3.get("verdict") or "REVISE")
+            diag["v2_track"] = v2_stage3.get("track")
             # Audit Check 1 evidence: measured on the tape the Engine actually executed on
             # this validation slice, plus any alignment the spec declared up front.  A later
             # audit compares this against the contract's label horizon; the strategy cannot
@@ -1871,46 +2387,83 @@ class ExperimentRunner:
             # and it comes from the folds that ran, not from the contract's integers.
             diag["fold_isolation"] = sim1.fold_isolation
 
-            min_sr = MIN_SR.get(family, REVISE_SR_FLOOR)
+            v2_verdict = str(v2_stage3.get("verdict") or "REVISE")
+            v2_track = v2_stage3.get("track")
+            v2_raw_failed = list(v2_stage3.get("failed_gates") or [])
+            window_underpowered = v2_verdict == "UNDERPOWERED_PASS"
+            diag["window_underpowered"] = window_underpowered
+
             failed_gates: list[str] = []
-            if not (m["net_sharpe"] > min_sr):
-                failed_gates.append("net_sharpe")
-            if not (dsr_p >= DSR_FLOOR) or bool(report["non_promotable_reason"]):
-                failed_gates.append("dsr")
-            if not (sr2 > SR2_FLOOR):
-                failed_gates.append("cost_2x")
-            if not (srd > SRD_FLOOR):
-                failed_gates.append("latency_plus1")
-            if not (neighbor_requirement["met"]):
-                # A parameterized strategy with fewer than two distinct numeric
-                # neighbors has not exercised the axis at all; an untested grid
-                # is a REVISE, never a candidate.  Only a genuine parameter-free
-                # declaration is exempt, and that is recorded explicitly.
-                failed_gates.append("neighbor_stability")
-            elif neighbor_report["neighbor_tested"] and not neighbor_report["passed"]:
-                failed_gates.append("neighbor_stability")
-            if trimmed_sr is None or not (trimmed_sr > TRIMMED_SHARPE_FLOOR):
-                failed_gates.append("trimmed_sharpe")
+
+            def _add_gate(name: str) -> None:
+                if name not in failed_gates:
+                    failed_gates.append(name)
+
+            outlier_aliases = {
+                "outlier_sensitivity",
+                "winsor_sharpe",
+                "winsor_sharpe_2p5",
+                "top5_gp_share",
+                "ex_best_day",
+                "ex_best_day_net",
+                "ex_best_trade",
+            }
+            for raw_g in v2_raw_failed:
+                key = str(raw_g)
+                if key in {"window_underpowered", "min_window"} and window_underpowered:
+                    continue
+                if key in outlier_aliases:
+                    _add_gate("outlier_sensitivity")
+                else:
+                    _add_gate(key)
+
+            eval_sr = annualised_sharpe(eval_net, eval_ppy)
+            outlier_s3_ok = (
+                (winsor_sr is not None)
+                and (winsor_sr > SRD_FLOOR)
+                and (winsor_sr >= STAGE3_WINSOR_RETENTION * max(eval_sr, 0.0))
+                and (top5_gp_share <= STAGE3_TOP5_GP_CAP)
+                and (ex_best_day_net > SRD_FLOOR)
+            )
+            if not outlier_s3_ok:
+                _add_gate("outlier_sensitivity")
+            if bool(report["non_promotable_reason"]) or (
+                dsr_p < (TRACK_B_DSR_FLOOR if v2_track in {"TRACK_B_SLEEVE", "sleeve"} else TRACK_A_DSR_FLOOR)
+            ):
+                _add_gate("dsr")
+            if not neighbor_requirement["met"] or (
+                neighbor_report["neighbor_tested"] and not neighbor_report["passed"]
+            ):
+                _add_gate("neighbor_stability")
+            if pbo_for_gate is not None and pbo_for_gate >= STAGE3_MAX_PBO:
+                _add_gate("pbo")
             if s1_rules is not None and not s1_rules.passed:
-                failed_gates.append("stage1_rules")
+                _add_gate("stage1_rules")
             if s1_carry is not None and not s1_carry.passed:
-                failed_gates.append("stage1_carry_rv")
+                _add_gate("stage1_carry_rv")
             if s1_meta is not None and not s1_meta.passed:
-                failed_gates.append("stage1_meta_overlay")
+                _add_gate("stage1_meta_overlay")
             if family == "cross_sectional_ml" and (ic_hac_t is None or not (ic_hac_t >= IC_T_FLOOR)):
-                failed_gates.append("ic_hac")
+                _add_gate("ic_hac")
             if comparison is not None:
                 diag["incremental_comparison"] = comparison
                 if comparison["status"] != "PASS":
-                    failed_gates.append("incremental_comparison")
+                    _add_gate("incremental_comparison")
             diag["failed_gates"] = failed_gates
-            statistical = len(failed_gates) == 0
+            v2_candidate_verdicts = {
+                "STANDALONE_CANDIDATE",
+                "PORTFOLIO_SLEEVE_CANDIDATE",
+                "OVERLAY_CANDIDATE",
+                "UNDERPOWERED_PASS",
+            }
+            statistical = (len(failed_gates) == 0) and (v2_verdict in v2_candidate_verdicts)
             if retrospective:
                 verdict = "RETROSPECTIVE_REPLICATION_ONLY"
             elif not dataset.eligible_market:
                 verdict = "NON_PROMOTABLE"
             else:
                 verdict = "CANDIDATE_FOR_QUALIFICATION" if statistical else "REVISE"
+            diag = _sanitize_json_numbers(diag)
             res = ExperimentResult(run_id, hyp_id, contract.contract_id, strat_name, family, hashlib.sha256(canonical_json(params).encode()).hexdigest()[:12], "STAGE_3_STRESS", verdict, m["gross_sharpe"], m["net_sharpe"], dsr_p, float(exp_max), report["raw_attempt_count"], k_eff, mean_ic, ic_hac_t, m["hit_rate"], m["profit_factor"], m["max_drawdown_pct"], m["annualized_turnover"], m["breakeven_cost_bps"], sr2, stability, f"Simulated on {contract.contract_id}; 2xCostSR={sr2:.2f}.", srd, m["cvar_99_pct"], int(is_synthetic), data_sha, strat_module_str, str(model_type), "")
             res = dc_replace(res, **provenance_kw, stress_1p5_cost_sharpe=sr_1p5, diagnostics_json=canonical_json(diag))
             # The artifact carries the same clock the trial was scored on; a legacy artifact
@@ -1954,6 +2507,7 @@ class ExperimentRunner:
         metrics: dict[str, float] | None = None,
         returns_vec: np.ndarray | None = None,
         returns_timestamps: list | None = None,
+        extra_diag: dict[str, Any] | None = None,
     ) -> ExperimentResult:
         n_attempts = (
             self.registry.selection_attempt_count(contract_id, simulation_epoch=simulation_epoch)
@@ -1964,6 +2518,9 @@ class ExperimentRunner:
             "failed_gates": [gate_key],
             stage_diag_key or gate_key: gate_payload,
         }
+        if extra_diag:
+            diag.update(extra_diag)
+        diag = _sanitize_json_numbers(diag)
         m_vals = metrics or {}
         res = ExperimentResult(
             run_id,

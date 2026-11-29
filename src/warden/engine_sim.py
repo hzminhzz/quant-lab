@@ -655,6 +655,7 @@ def _execute_engine_run(
     max_volume_participation: float | None,
     market_impact_coefficient: float | None,
     market_impact_volatility: float,
+    signals_df: pl.DataFrame | None = None,
 ) -> tuple[
     BacktestResult,
     np.ndarray,
@@ -704,6 +705,7 @@ def _execute_engine_run(
     session_col_used = session.session_col
     feed = DataFeed(
         prices_df=feed_df,
+        signals_df=signals_df,
         bid_col="bid" if is_quote else None,
         ask_col="ask" if is_quote else None,
         session_col=session_col_used,
@@ -782,6 +784,9 @@ def run_engine_strategy(
         (pl.col("timestamp") >= ts[0]) & (pl.col("timestamp") <= ts[stop - 1])
     ).sort("timestamp", "asset")
 
+    signal_fn = getattr(strategy, "compute_signals", None)
+    signals_df = signal_fn(feed_df) if callable(signal_fn) else None
+
     wrapped = _LifecycleStrategyAdapter(
         strategy,
         submit_from_ts=submit_from_ts,
@@ -802,6 +807,7 @@ def run_engine_strategy(
         max_volume_participation=max_volume_participation,
         market_impact_coefficient=market_impact_coefficient,
         market_impact_volatility=market_impact_volatility,
+        signals_df=signals_df,
     )
     held_weights = _reconstruct_held_weights(res, feed_df, ts, assets, start, stop)
     return EngineSimOutput(

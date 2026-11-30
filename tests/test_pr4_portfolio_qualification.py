@@ -925,3 +925,37 @@ def test_solo_v2_ratio_uses_daily_v2_metrics(tiny_repo, monkeypatch):
     )
     assert qual["promoted"] is True
 
+
+
+def test_risk_parity_admits_negative_hedge_contribution_within_caps():
+    """A negatively-correlated hedge sleeve carries a negative variance share.
+
+    The signed contributions must still be finite, the concentration cap applies to the
+    signed values, and the effective risk count is normalized over positive contributions.
+    Before PR-4.5 this portfolio was rejected outright ("strictly positive").
+    """
+    rng = np.random.default_rng(3)
+    n = 500
+    a, b, c, d = (rng.normal(0.001, 0.010, n) for _ in range(4))
+    hedge = -0.22 * (a + b + c + d) / 2.0 + rng.normal(0.0, 0.005, n)
+    weights = {"A": 0.225, "B": 0.225, "C": 0.225, "D": 0.225, "H": 0.10}
+
+    rp = compute_portfolio_risk_parity(
+        {"A": a, "B": b, "C": c, "D": d, "H": hedge},
+        periods_per_year=252,
+        weights=weights,
+    )
+
+    assert rp["max_abs_pairwise_corr"] <= PORTFOLIO_MAX_ABS_CORR
+    assert rp["risk_contributions"]["H"] < 0.0
+    assert rp["max_risk_contribution"] <= 0.55
+    assert rp["effective_n_risk"] >= 2.0
+    assert pytest.approx(sum(rp["risk_contributions"].values()), abs=1e-9) == 1.0
+
+    # The concentration cap still binds when the hedge is oversized.
+    with pytest.raises(ValueError, match="risk concentration"):
+        compute_portfolio_risk_parity(
+            {"A": a, "B": b, "C": c, "D": d, "H": hedge},
+            periods_per_year=252,
+            weights={"A": 0.05, "B": 0.05, "C": 0.05, "D": 0.05, "H": 0.80},
+        )

@@ -601,3 +601,23 @@ def test_stage3_underpowered_6m_window_and_guardrail_failures() -> None:
         market_eligible=False,
     )
     assert res_non_mkt["verdict"] == "NON_PROMOTABLE"
+
+
+def test_v2_dsr_expected_max_sharpe_floored_at_zero_for_small_search_debt() -> None:
+    """EVT quantiles go negative between k=1.001 and k~=1.284.
+
+    A negative benchmark would *raise* DSR for adding search debt (k=1.05 scored 0.709 vs
+    0.527 at k=1.00), inverting the deflation. The benchmark is floored at zero, so DSR is
+    monotone non-increasing as search debt grows.
+    """
+    rng = np.random.default_rng(7)
+    cand = rng.normal(0.0004, 0.010, 400)
+    peer = cand.copy()  # near-identical stream dedups to k_eff == 1, so k_gate == prior
+
+    previous_dsr: float | None = None
+    for k in (1.0, 1.05, 1.10, 1.20, 1.284, 1.30, 2.0, 5.0):
+        rep = compute_v2_dsr(cand, [peer], periods_per_year=252, prior_max_keff=k)
+        assert rep["expected_max_sr_ann"] >= 0.0
+        if previous_dsr is not None:
+            assert rep["dsr"] <= previous_dsr + 1e-12
+        previous_dsr = rep["dsr"]

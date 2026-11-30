@@ -548,9 +548,16 @@ def compute_v2_dsr(
 
     if k_gate > 1.001:
         kk = max(k_gate, 1.05)
-        e_max_day = sr_std_day * (
-            (1.0 - EULER_GAMMA) * float(stats.norm.ppf(1.0 - 1.0 / kk))
-            + EULER_GAMMA * float(stats.norm.ppf(1.0 - 1.0 / (kk * math.e)))
+        # The EVT expected-maximum quantiles only turn positive above k ~= 1.284. Between
+        # 1.001 and that point the expression goes negative and would hand out a DSR bonus
+        # for adding search debt, so the benchmark is floored at zero.
+        e_max_day = max(
+            0.0,
+            sr_std_day
+            * (
+                (1.0 - EULER_GAMMA) * float(stats.norm.ppf(1.0 - 1.0 / kk))
+                + EULER_GAMMA * float(stats.norm.ppf(1.0 - 1.0 / (kk * math.e)))
+            ),
         )
     else:
         e_max_day = 0.0
@@ -1340,12 +1347,17 @@ def compute_portfolio_risk_parity(
     if not math.isfinite(port_var) or port_var <= 1e-18:
         raise ValueError("Combined exploratory portfolio variance is degenerate.")
     rc_vec = (w_vec * (cov_mat @ w_vec)) / port_var
-    if not np.isfinite(rc_vec).all() or np.any(rc_vec <= 0.0):
-        raise ValueError("Portfolio risk contributions must be finite and strictly positive.")
+    if not np.isfinite(rc_vec).all():
+        raise ValueError("Portfolio risk contributions must be finite.")
+    # A negatively-correlated hedge sleeve legitimately carries a negative variance share.
+    # Normalize the effective risk count over the positive contributions only, while still
+    # applying the concentration cap to the signed contributions.
+    pos_rc = np.maximum(rc_vec, 0.0)
 
     max_rc = float(np.max(rc_vec))
     effective_n_weights = float(1.0 / float(np.sum(w_vec * w_vec)))
-    effective_n_risk = float(1.0 / float(np.sum(rc_vec * rc_vec)))
+    pos_rc_sq = float(np.sum(pos_rc * pos_rc))
+    effective_n_risk = (1.0 / pos_rc_sq) if pos_rc_sq > 1e-18 else 0.0
     if max_rc > float(max_risk_contribution) + 1e-9:
         raise ValueError(
             f"Portfolio risk concentration {max_rc:.3f} exceeds max_risk_contribution "

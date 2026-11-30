@@ -567,6 +567,11 @@ def _portfolio_document(reg, conn, prepared_sleeves, risk_parity, root, *, persi
                 f"Frozen portfolio sleeve '{run_id}' requires governed intent, audit and causal proof"
             )
         candidate, intent = prepared["binding"]
+        if intent["plan"].get("purpose") == "incremental" or intent.get("benchmark"):
+            raise ValueError(
+                f"Frozen portfolio sleeve '{run_id}' has incremental RG-06 benchmark intent; "
+                "paired incremental candidates must qualify via a paired holdout batch."
+            )
         contract = prepared["contract"]
         p_obj, scope, p_sha, m_sha = load_policy(root, contract, intent)
         if policy_sha is None:

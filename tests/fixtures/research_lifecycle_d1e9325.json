@@ -367,7 +367,8 @@
             "min_sharpe": null,
             "neighbor_tested": false,
             "passed": null,
-            "stability": null
+            "stability": null,
+            "eval_basis": "bar_short_window"
           },
           "neighbor_tested": false,
           "params_model": {

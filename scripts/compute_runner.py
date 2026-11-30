@@ -377,7 +377,7 @@ def _emit_tier1_sweep_receipt(
 
     if k_eff is None:
         k_eff = min(float(n_cells), max(1.0, math.sqrt(float(n_cells))))
-    k_eff = min(float(n_cells), max(0.0, float(k_eff)))
+    k_eff = round(min(float(n_cells), max(0.0, float(k_eff))), 6)
 
     raw_cid = snapshot_meta.get("contract_id") or (
         next(iter(sorted(slice_digests))) if slice_digests else "TIER1_UNBOUND"
@@ -396,7 +396,7 @@ def _emit_tier1_sweep_receipt(
                 selection_group_id,
                 contract_id,
                 n_cells,
-                round(k_eff, 8),
+                k_eff,
                 code_sha256,
                 dataset_sha256,
             ],
@@ -415,7 +415,7 @@ def _emit_tier1_sweep_receipt(
         "selection_group_id": selection_group_id,
         "contract_id": contract_id,
         "n_cells": n_cells,
-        "k_eff_tier1": round(k_eff, 6),
+        "k_eff_tier1": k_eff,
         "code_sha256": code_sha256,
         "dataset_sha256": dataset_sha256,
         "slice_digests": dict(slice_digests),

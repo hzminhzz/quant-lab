@@ -289,6 +289,7 @@ def v2_gates(
     active_s3 = n_active_days >= min(30, max(15, int(0.10 * n_days)))
     regime_s3 = min(sr_h1, sr_h2) > -0.25
 
+    # Calibrated live Stage 3 DSR floors (matches src/warden/gates_v2.py: TRACK_A=0.80, TRACK_B=0.70)
     standalone_pass = (
         s1_pass
         and active_s3
@@ -296,7 +297,7 @@ def v2_gates(
         and outlier_s3
         and regime_s3
         and (sr_daily >= 1.00)
-        and (dsr_k5 >= 0.90)
+        and (dsr_k5 >= 0.80)
         and (sr_2x >= 0.50)
     )
     sleeve_pass = (
@@ -306,7 +307,7 @@ def v2_gates(
         and outlier_s3
         and regime_s3
         and (sr_daily >= 0.65)
-        and (dsr_k5 >= 0.80)
+        and (dsr_k5 >= 0.70)
         and (sr_2x >= max(0.25, 0.45 * sr_daily))
     )
     return s1_pass, standalone_pass, sleeve_pass
@@ -429,20 +430,22 @@ def run_parity_checks() -> None:
     net, gross, pos = simulate_trial(spec, 182, 0.50, "gaussian", 1.5, rng)
 
     try:
-        from warden.gates import evaluate_stage1_rules_ts
+        from warden.gates_v2 import evaluate_stage1_rules_v2
 
-        w_rep = evaluate_stage1_rules_ts(
-            net, gross, spec.one_way_cost, pos, bars_per_year=spec.bars_per_year, holding_horizon_bars=spec.hold_bars
+        v2_rep = evaluate_stage1_rules_v2(
+            net,
+            gross,
+            positions=pos,
+            bars_per_day=spec.bars_per_day,
+            periods_per_year=spec.days_per_year,
         )
-        old_pass, old_diag = old_warden_stage1(
-            net, gross, pos, spec.one_way_cost, spec.bars_per_year, spec.hold_bars, np.random.default_rng(42)
+        s1_ok, _, _ = v2_gates(
+            net, gross, pos, spec.bars_per_day, spec.days_per_year, spec.one_way_cost
         )
-        assert abs(old_diag["trimmed_sr"] - float(w_rep.metrics["trimmed_sharpe"])) < 1e-6
-        assert abs(old_diag["boot_p"] - float(w_rep.metrics["bootstrap_p_value"])) < 1e-6
-        assert old_pass == w_rep.passed
-        print("[PARITY OK] old_warden_stage1 matches warden.gates.evaluate_stage1_rules_ts exactly.")
-    except (ImportError, AssertionError, ValueError, RuntimeError) as exc:
-        print(f"[PARITY NOTE] Skipped warden.gates live parity check ({type(exc).__name__}: {exc}).")
+        assert s1_ok == v2_rep.passed
+        print("[PARITY OK] v2_gates Stage 1 matches warden.gates_v2.evaluate_stage1_rules_v2 exactly.")
+    except (ImportError, AssertionError, KeyError, ValueError, RuntimeError) as exc:
+        print(f"[PARITY NOTE] Skipped warden.gates_v2 live parity check ({type(exc).__name__}: {exc}).")
 
     try:
         from ml4t.diagnostic.evaluation.stats import deflated_sharpe_ratio

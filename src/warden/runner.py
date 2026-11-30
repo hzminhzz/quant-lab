@@ -25,6 +25,8 @@ from warden.contracts import (
     CANDIDATE_VERDICTS,
     ENGINE_SIMULATION_EPOCH,
     GATE_VERSION_V2,
+    OVERLAY_CANDIDATE,
+    PORTFOLIO_SLEEVE_CANDIDATE,
     UNDERPOWERED_PASS,
     EvaluationContract,
     ExperimentResult,
@@ -1177,6 +1179,7 @@ class ExperimentRunner:
         v2_metrics = v2_s3.get("metrics") if isinstance(v2_s3.get("metrics"), dict) else {}
         v2_track = diag.get("v2_track") or v2_s3.get("track")
         is_sleeve = v2_track in {"TRACK_B_SLEEVE", "sleeve"}
+        is_overlay = v2_track == "OVERLAY"
         raw_sr2 = (
             v2_metrics.get("sr_2x_daily")
             if v2_metrics.get("sr_2x_daily") is not None
@@ -1205,7 +1208,24 @@ class ExperimentRunner:
             if is_sleeve
             else SR2_FLOOR
         )
-        dsr_floor = TRACK_B_DSR_FLOOR if is_sleeve else TRACK_A_DSR_FLOOR
+        dsr_floor = (
+            0.0 if is_overlay else (TRACK_B_DSR_FLOOR if is_sleeve else TRACK_A_DSR_FLOOR)
+        )
+        s1_meta_ok = bool(
+            (diag.get("stage1_meta_overlay") or {}).get("metrics", {}).get("sharpe_delta", -1.0)
+            >= -0.05
+        )
+        check5_ok = (
+            (sr_2x_audit >= cost_2x_floor if is_sleeve else sr_2x_audit > SR2_FLOOR)
+            and (sr_delay_audit > SRD_FLOOR)
+        )
+        if is_overlay:
+            check5_ok = (
+                "overlay_cost_2x" not in (diag.get("failed_gates") or [])
+                and "overlay_latency_plus1" not in (diag.get("failed_gates") or [])
+                and (sr_2x_audit > SRD_FLOOR)
+                and (sr_delay_audit > SRD_FLOOR)
+            )
         c = {
             "1_target_rebalance_alignment": (
                 trial.get("stage_reached") in {"STAGE_2_BACKTEST", "STAGE_3_STRESS"}
@@ -1216,13 +1236,10 @@ class ExperimentRunner:
             ),
             "3_point_in_time_causality": has_causal_proof and contract.execution_delay_bars >= 1,
             "4_fold_local_fitting": bool(fold_evidence["passed"]),
-            "5_cost_and_latency_survival": (
-                (sr_2x_audit >= cost_2x_floor if is_sleeve else sr_2x_audit > SR2_FLOOR)
-                and (sr_delay_audit > SRD_FLOOR)
-            ),
+            "5_cost_and_latency_survival": check5_ok,
             "6_selection_bias_accounting": (
                 (trial.get("total_trials_n", 0) >= 1)
-                and (trial.get("deflated_sharpe_prob", 0.0) >= dsr_floor)
+                and (s1_meta_ok if is_overlay else (trial.get("deflated_sharpe_prob", 0.0) >= dsr_floor))
                 and not bool((diag.get("correlated_lineage") or {}).get("exceeded"))
             ),
         }
@@ -2230,10 +2247,6 @@ class ExperimentRunner:
             neighbor_requirement = evaluate_neighbor_requirement(
                 params_model_report, neighbor_grid
             )
-            neighbor_sharpes = [n_sr[i] for i in neighbor_grid.evaluated_indices]
-            neighbor_report = evaluate_neighbor_stability(neighbor_sharpes, m["net_sharpe"])
-            neighbor_report["distinct_numeric_neighbors"] = neighbor_grid.distinct_numeric
-            stability = neighbor_report["stability"]
 
             artifacts_dir = (
                 self.registry.db_path.parent
@@ -2364,6 +2377,7 @@ class ExperimentRunner:
             )
             sr_2x_eval = annualised_sharpe(eval_2x, eval_ppy)
             sr_delay1_eval = annualised_sharpe(eval_d1, eval_ppy)
+            eval_sr = annualised_sharpe(eval_net, eval_ppy) if len(eval_net) >= 2 else 0.0
             eval_nb_sharpes: list[float] = []
             for idx in neighbor_grid.evaluated_indices:
                 nb_eval, _, _, _ = resolve_evaluation_returns(
@@ -2373,8 +2387,28 @@ class ExperimentRunner:
                     asset_class=contract.asset_class,
                 )
                 eval_nb_sharpes.append(annualised_sharpe(nb_eval, eval_ppy))
+            neighbor_report = evaluate_neighbor_stability(eval_nb_sharpes, eval_sr)
+            neighbor_report["distinct_numeric_neighbors"] = neighbor_grid.distinct_numeric
+            neighbor_report["eval_basis"] = eval_basis
+            stability = neighbor_report["stability"]
 
-            ccr = compute_cost_coverage_ratio(gross_ret, net_ret)
+            # Execution-friction coverage separates fees/slippage from funding cashflows so
+            # funding-earning carry strategies are not falsely penalized as negative friction.
+            from warden.engine_sim import ENGINE_INITIAL_CASH, _fill_cost
+
+            eq_map = {t: float(eq) for t, eq in sim1.backtest_result.equity_curve}
+            fill_cost_by_ts: dict[Any, float] = {}
+            for fill in sim1.backtest_result.fills:
+                fill_cost_by_ts[fill.timestamp] = fill_cost_by_ts.get(fill.timestamp, 0.0) + _fill_cost(fill)
+            v_start_idx = int(v_slice.start or 0)
+            prev_eq_ccr = eq_map[ts[v_start_idx - 1]] if v_start_idx > 0 and ts[v_start_idx - 1] in eq_map else float(ENGINE_INITIAL_CASH)
+            exec_fric = np.zeros(len(net_ret), dtype=float)
+            for k_bar, bar_ts in enumerate(panel_validation_ts):
+                eq_t = eq_map.get(bar_ts, prev_eq_ccr)
+                denom = prev_eq_ccr or float(ENGINE_INITIAL_CASH)
+                exec_fric[k_bar] = fill_cost_by_ts.get(bar_ts, 0.0) / denom
+                prev_eq_ccr = eq_t
+            ccr = compute_cost_coverage_ratio(net_ret + exec_fric, net_ret)
             winsor_sr = compute_winsor_sharpe(
                 eval_net, active_mask=eval_active, periods_per_year=eval_ppy
             )
@@ -2398,26 +2432,36 @@ class ExperimentRunner:
                 )
             pbo_diag = engine_diag.get("pbo")
             pbo_for_gate: float | None = None
+            # CPCV PBO on a 3-column sensitivity plateau has ~67% false-kill rate under flat
+            # neighbor plateaus; only gate Stage 3 when >= 8 distinct variants were searched.
             if (
                 protocol == "causal_model"
                 and isinstance(pbo_diag, dict)
                 and pbo_diag.get("pbo") is not None
+                and int(pbo_diag.get("n_strategies") or 0) >= 8
                 and float(pbo_diag.get("sharpe_spread_per_period") or 0.0) > 1e-3
             ):
                 pbo_for_gate = float(pbo_diag["pbo"])
 
             parent_metrics_v2: dict[str, Any] | None = None
             if family == "meta_overlay" and parent_stream is not None:
+                from warden.gates_v2 import _cvar_95_and_max_dd
+
                 p_eval, _, _, _ = resolve_evaluation_returns(
                     parent_stream["net_returns"],
                     timestamps_ns=panel_ts_ns if len(parent_stream["net_returns"]) == len(panel_ts_ns) else None,
                     bars_per_year=bpy,
                     asset_class=contract.asset_class,
                 )
+                p_daily_dd = parent_stream.get("daily_max_drawdown_pct")
+                if p_daily_dd is None and len(p_eval) >= 2:
+                    _, p_daily_dd = _cvar_95_and_max_dd(p_eval)
                 parent_metrics_v2 = {
                     "net_sharpe_daily": annualised_sharpe(p_eval, eval_ppy),
                     "annualized_turnover": float(parent_stream["annualized_turnover"]),
-                    "max_drawdown_pct": float(parent_stream["max_drawdown_pct"]),
+                    "max_drawdown_pct": float(
+                        p_daily_dd if p_daily_dd is not None else parent_stream["max_drawdown_pct"]
+                    ),
                 }
                 if parent_stream.get("sr_2x_daily") is not None or parent_stream.get("stress_2x_cost_sharpe") is not None:
                     parent_metrics_v2["sr_2x_daily"] = float(
@@ -2603,7 +2647,6 @@ class ExperimentRunner:
                 else:
                     _add_gate(key)
 
-            eval_sr = annualised_sharpe(eval_net, eval_ppy)
             outlier_s3_ok = (
                 (winsor_sr is not None)
                 and (winsor_sr > SRD_FLOOR)
@@ -2614,7 +2657,8 @@ class ExperimentRunner:
             if not outlier_s3_ok:
                 _add_gate("outlier_sensitivity")
             if bool(report["non_promotable_reason"]) or (
-                dsr_p < (TRACK_B_DSR_FLOOR if v2_track in {"TRACK_B_SLEEVE", "sleeve"} else TRACK_A_DSR_FLOOR)
+                v2_track != "OVERLAY"
+                and dsr_p < (TRACK_B_DSR_FLOOR if v2_track in {"TRACK_B_SLEEVE", "sleeve"} else TRACK_A_DSR_FLOOR)
             ):
                 _add_gate("dsr")
             if not neighbor_requirement["met"] or (
@@ -2645,6 +2689,11 @@ class ExperimentRunner:
                 verdict = "RETROSPECTIVE_REPLICATION_ONLY"
             elif not dataset.eligible_market:
                 verdict = "NON_PROMOTABLE"
+            elif statistical and v2_track in {"TRACK_B_SLEEVE", "sleeve"}:
+                # Track B sleeves NEVER collapse into solo-qualifiable CANDIDATE_FOR_QUALIFICATION.
+                verdict = PORTFOLIO_SLEEVE_CANDIDATE
+            elif statistical and v2_track == "OVERLAY":
+                verdict = OVERLAY_CANDIDATE
             else:
                 verdict = "CANDIDATE_FOR_QUALIFICATION" if statistical else "REVISE"
             diag = _sanitize_json_numbers(diag)

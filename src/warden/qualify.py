@@ -102,11 +102,24 @@ def _prepare_qualification(run_id, runner, holdout_override_path=None, *, allow_
             raise ValueError(
                 f"Run ID '{run_id}' is not market-eligible for holdout qualification: {eligibility['reason']}")
         verdict = trial.get("verdict")
-        if not allow_sleeve and verdict == PORTFOLIO_SLEEVE_CANDIDATE:
+        try:
+            trial_diag = json.loads(trial.get("diagnostics_json") or "{}")
+            if not isinstance(trial_diag, dict):
+                trial_diag = {}
+        except (TypeError, ValueError):
+            trial_diag = {}
+        v2_s3_diag = trial_diag.get("v2_stage3") if isinstance(trial_diag.get("v2_stage3"), dict) else {}
+        is_track_b_sleeve = (
+            verdict == PORTFOLIO_SLEEVE_CANDIDATE
+            or trial_diag.get("v2_verdict") == PORTFOLIO_SLEEVE_CANDIDATE
+            or trial_diag.get("v2_track") in {"TRACK_B_SLEEVE", "sleeve"}
+            or v2_s3_diag.get("track") in {"TRACK_B_SLEEVE", "sleeve"}
+        )
+        if not allow_sleeve and is_track_b_sleeve:
             raise PermissionError(
-                f"Run ID '{run_id}' has verdict '{PORTFOLIO_SLEEVE_CANDIDATE}'; Track B portfolio "
-                "sleeves cannot be unsealed solo on holdout. Freeze >= 3 orthogonal sleeves into "
-                "an RG-08 portfolio batch via `warden qualify-portfolio`."
+                f"Run ID '{run_id}' is a Track B portfolio sleeve ('{PORTFOLIO_SLEEVE_CANDIDATE}'); "
+                "Track B sleeves cannot be unsealed solo on holdout. Freeze >= 3 orthogonal sleeves "
+                "into an RG-08 portfolio batch via `warden qualify-portfolio`."
             )
         allowed_verdicts = CANDIDATE_VERDICTS if allow_sleeve else SOLO_QUALIFIABLE_VERDICTS
         if verdict not in allowed_verdicts:
@@ -189,7 +202,6 @@ def _prepare_qualification(run_id, runner, holdout_override_path=None, *, allow_
         candidate, intent = binding
         if not holdout_override:
             require_dataset_resolution(resolve_dataset(contract, runner.repo_root), intent)
-            import json
 
             checks = json.loads(approved["checks_json"])
             required_checks = {"1_target_rebalance_alignment", "2_outlier_sensitivity",
@@ -446,7 +458,7 @@ def qualify_candidate(
         if batch is not None:
             exposure.finalize(conn, batch_id, result)
         conn.execute("INSERT INTO qualifications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     (qual_id, run_id, cid, hyp_id, lineage_id, m["gross_sharpe"], h_net_sr, m["max_drawdown_pct"], ratio, "HUMAN_OPERATOR", time.time()))
+                     (qual_id, run_id, cid, hyp_id, lineage_id, m["gross_sharpe"], h_net_sr, h_max_dd_pct, ratio, "HUMAN_OPERATOR", time.time()))
         conn.execute("UPDATE hypotheses SET status = ? WHERE hypothesis_id = ?", (verdict, hyp_id))
         updated = conn.execute("UPDATE holdout_claims SET state=?,finalized_at=? WHERE lineage_id=? AND run_id=? AND state='READ_STARTED'",
                      (verdict, time.time(), lineage_id, run_id)).rowcount
@@ -518,17 +530,22 @@ def _load_exploratory_daily_returns(trial: dict[str, Any], reg) -> tuple[np.ndar
 def _align_sleeve_daily_streams(
     streams_by_run: dict[str, tuple[np.ndarray | None, np.ndarray]],
 ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
-    from warden_evidence.selection_alignment import intersect_sorted
-
     run_ids = sorted(streams_by_run)
     has_days = [streams_by_run[rid][0] is not None for rid in run_ids]
     if all(has_days):
-        shared = streams_by_run[run_ids[0]][0]
-        assert shared is not None
-        for rid in run_ids[1:]:
-            other_days = streams_by_run[rid][0]
-            assert other_days is not None
-            shared = intersect_sorted(shared, other_days)
+        # Union of UTC days within the overlapping calendar span [max(start_i), min(end_i)]
+        # with 0.0 on closed-market days for non-24/7 venues so 24/7 crypto weekend returns
+        # and crashes are never erased when combined with 5d/wk equity/FX sleeves.
+        if any(streams_by_run[rid][0] is None or len(streams_by_run[rid][0]) == 0 for rid in run_ids):
+            raise ValueError("Portfolio sleeve daily timestamp stream is empty.")
+        start_day = max(streams_by_run[rid][0][0] for rid in run_ids)
+        end_day = min(streams_by_run[rid][0][-1] for rid in run_ids)
+        union_parts = []
+        for rid in run_ids:
+            d_arr = streams_by_run[rid][0]
+            assert d_arr is not None
+            union_parts.append(d_arr[(d_arr >= start_day) & (d_arr <= end_day)])
+        shared = np.unique(np.concatenate(union_parts)) if union_parts else np.empty(0, dtype=np.int64)
         if len(shared) < PORTFOLIO_MIN_OVERLAP_DAYS:
             raise ValueError(
                 f"Insufficient overlapping UTC days across portfolio sleeves "
@@ -538,7 +555,11 @@ def _align_sleeve_daily_streams(
         for rid in run_ids:
             days, daily = streams_by_run[rid]
             assert days is not None
-            aligned[rid] = daily[np.searchsorted(days, shared)]
+            in_span = (days >= start_day) & (days <= end_day)
+            vec = np.zeros(len(shared), dtype=float)
+            pos = np.searchsorted(shared, days[in_span])
+            vec[pos] = daily[in_span]
+            aligned[rid] = vec
         return shared, aligned
     if any(has_days):
         raise ValueError("Cannot align mixed timestamped and timestamp-less sleeve return streams.")
@@ -572,6 +593,13 @@ def _prepare_portfolio_qualification(
                 f"Portfolio sleeves '{seen_lineages[lid]}' and '{rid}' share lineage '{lid}'; "
                 "constituent sleeves must belong to distinct lineages."
             )
+        if prep["binding"] is not None:
+            _cand, intent_doc = prep["binding"]
+            if intent_doc["plan"].get("purpose") == "incremental" or intent_doc.get("benchmark"):
+                raise ValueError(
+                    f"Portfolio sleeve '{rid}' has incremental RG-06 benchmark intent; "
+                    "paired incremental candidates must qualify via a paired holdout batch."
+                )
         seen_lineages[lid] = rid
         prepared[rid] = prep
         streams[rid] = _load_exploratory_daily_returns(prep["trial"], runner.registry)
@@ -581,7 +609,7 @@ def _prepare_portfolio_qualification(
     _, aligned_val = _align_sleeve_daily_streams(streams)
     periods_per_year = (
         365
-        if all(daily_periods_per_year(ac) == 365 for ac in asset_classes)
+        if any(daily_periods_per_year(ac) == 365 for ac in asset_classes)
         else 252
     )
     max_gross_weight = min(1.0, min(leverage_caps)) if leverage_caps else 1.0
@@ -661,7 +689,7 @@ def qualify_portfolio(
             raise FileNotFoundError(f"Holdout dataset not found at '{h_path}'.")
     exposure.mark_portfolio_read(reg, batch_id, doc)
 
-    from warden_evidence.selection_alignment import intersect_sorted, utc_ns
+    from warden_evidence.selection_alignment import utc_ns
 
     root = reg.db_path.parent / "returns"
     holdout_daily_streams: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -755,18 +783,8 @@ def qualify_portfolio(
             "evidence_tier": governance.evidence_tier,
         }
 
-    shared_days = holdout_daily_streams[sorted_ids[0]][0]
-    for rid in sorted_ids[1:]:
-        shared_days = intersect_sorted(shared_days, holdout_daily_streams[rid][0])
-    if len(shared_days) < PORTFOLIO_MIN_OVERLAP_DAYS:
-        raise ValueError(
-            f"Insufficient overlapping holdout UTC days across portfolio sleeves "
-            f"({len(shared_days)} < {PORTFOLIO_MIN_OVERLAP_DAYS})."
-        )
-    aligned_holdout = {
-        rid: holdout_daily_streams[rid][1][np.searchsorted(holdout_daily_streams[rid][0], shared_days)]
-        for rid in sorted_ids
-    }
+    shared_days, aligned_holdout = _align_sleeve_daily_streams(holdout_daily_streams)
+    assert shared_days is not None
     shared_day_ns = np.asarray([day_to_ns_merged[d] for d in shared_days.tolist()], dtype=np.int64)
 
     cap_reasons = [

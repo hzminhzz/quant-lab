@@ -2365,7 +2365,8 @@ class ResearchRegistry:
             )
             row = conn.execute(
                 "SELECT run_id, returns_json, net_sharpe, annualized_turnover, "
-                "max_drawdown_pct, cvar_99_pct, simulation_epoch, data_snapshot_sha256 "
+                "max_drawdown_pct, cvar_99_pct, simulation_epoch, data_snapshot_sha256, "
+                "stress_2x_cost_sharpe, delay_plus1_sharpe, diagnostics_json "
                 "FROM trials WHERE hypothesis_id=? AND contract_id=? "
                 "AND stage_reached IN ('STAGE_2_BACKTEST', 'STAGE_3_STRESS') "
                 "AND verdict NOT IN ('FAILED', 'REJECTED_EARLY')"
@@ -2380,6 +2381,21 @@ class ResearchRegistry:
             return None
         if arr.ndim != 1 or len(arr) == 0 or not np.isfinite(arr).all():
             return None
+        # The v2 Stage 3 metrics live in diagnostics_json; an overlay child must compare
+        # against the parent's daily-cost-stress and daily drawdown, not the bar-level
+        # columns, which are not comparable at intraday cadences.
+        parent_diag: dict = {}
+        if row[10]:
+            try:
+                parsed = json.loads(row[10])
+                if isinstance(parsed, dict):
+                    parent_diag = parsed
+            except (TypeError, ValueError):
+                parent_diag = {}
+        parent_s3 = parent_diag.get("v2_stage3")
+        parent_metrics = parent_s3.get("metrics") if isinstance(parent_s3, dict) else None
+        if not isinstance(parent_metrics, dict):
+            parent_metrics = {}
         return {
             "run_id": str(row[0]),
             "net_returns": arr,
@@ -2389,6 +2405,11 @@ class ResearchRegistry:
             "cvar_99_pct": float(row[5] or 0.0),
             "simulation_epoch": str(row[6] or DEFAULT_SIMULATION_EPOCH),
             "data_snapshot_sha256": str(row[7] or ""),
+            "stress_2x_cost_sharpe": None if row[8] is None else float(row[8]),
+            "delay_plus1_sharpe": None if row[9] is None else float(row[9]),
+            "sr_2x_daily": parent_metrics.get("sr_2x_daily"),
+            "sr_delay1_daily": parent_metrics.get("sr_delay1_daily"),
+            "daily_max_drawdown_pct": parent_metrics.get("max_drawdown_pct"),
         }
 
     def prior_search_floor(self, contract: EvaluationContract):

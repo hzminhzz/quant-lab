@@ -387,6 +387,22 @@ def test_cost_coverage_ratio_and_sub_cost_rejection() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_cost_coverage_ratio_funding_earner_is_not_falsely_zero() -> None:
+    """A delta-neutral carry book earns more funding than it pays in costs.
+
+    gross-net is then negative, so the friction denominator is non-positive. Coverage is
+    decided by realised profitability: a profitable book covers its costs (inf), a losing
+    one does not (0.0). Keying on gross returned 0.0 for the winning book and killed it.
+    """
+    net = np.array([0.07])    # +10% funding, -2% price, 1% fees
+    gross = np.array([-0.02])  # net + fees - funding
+    assert math.isinf(compute_cost_coverage_ratio(gross, net))
+    # Same negative friction, but the book loses money: still refused.
+    assert compute_cost_coverage_ratio(np.array([-0.02]), np.array([-0.005])) == 0.0
+    # Zero-friction break-even is unchanged.
+    assert compute_cost_coverage_ratio(np.zeros(4), np.zeros(4)) == 0.0
+
+
 def test_stage1_ml_v2_breadth_aware_and_catches_high_turnover_cost_failure() -> None:
     rng = np.random.default_rng(808)
     # High-breadth (N=100) moderate IC (~0.012 > 0.008 floor), stable across 4 folds -> PASS

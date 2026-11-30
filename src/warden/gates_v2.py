@@ -439,7 +439,13 @@ def compute_cost_coverage_ratio(
     gross_returns: Sequence[float] | np.ndarray,
     net_returns: Sequence[float] | np.ndarray,
 ) -> float:
-    """Ratio of cumulative gross return to total friction (fees + slippage + impact + funding)."""
+    """Ratio of cumulative gross return to total friction (fees + slippage + impact + funding).
+
+    When friction is non-positive (a carry strategy that earns more funding than it pays in
+    costs), the ratio is undefined. Coverage is then decided by whether the strategy is
+    still profitable: net > 0 means friction was covered (``inf``), otherwise it was not.
+    Testing gross here would fail a profitable funding-earner whose price leg is negative.
+    """
     g = np.asarray(gross_returns, dtype=float)
     n = np.asarray(net_returns, dtype=float)
     if g.ndim != 1 or n.ndim != 1 or len(g) != len(n) or len(g) == 0:
@@ -447,9 +453,10 @@ def compute_cost_coverage_ratio(
     if not (np.isfinite(g).all() and np.isfinite(n).all()):
         raise ValueError("gross_returns and net_returns must be finite")
     total_gross = float(np.sum(g))
+    total_net = float(np.sum(n))
     total_friction = float(np.sum(g - n))
     if total_friction <= 1e-12:
-        return math.inf if total_gross > 1e-12 else 0.0
+        return math.inf if total_net > 1e-12 else 0.0
     return total_gross / total_friction
 
 

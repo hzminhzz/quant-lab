@@ -21,6 +21,26 @@ from warden.resolve import DataRequirement, resolve_data_requirement
 from warden.schemas import load_experiment_spec
 
 REVIEW_POLICY = "rg05-independent-per-material-candidate-v1"
+
+
+def _contract_manifest_path(contract, root: Path) -> Path:
+    """The dataset manifest a contract resolves: its declared ``dataset_id``, else its own id.
+
+    Contracts rewritten by PR-4 pin ``dataset_id`` while the manifest file is named after
+    the dataset, so keying on ``contract_id`` alone raises FileNotFoundError at approval.
+    The *namespace* still comes from where the contract lives (sandbox vs production), so a
+    compiled sandbox artifact can never resolve a production manifest.
+    """
+    from warden.provenance import manifest_path_for
+
+    base = manifest_path_for(contract.contract_id, root)
+    dataset_key = getattr(contract.governance, "dataset_id", "") or contract.contract_id
+    if dataset_key == contract.contract_id:
+        return base
+    dataset_manifest = base.with_name(f"{dataset_key}.json")
+    return dataset_manifest if dataset_manifest.is_file() else base
+
+
 INTENT_DDL = """
 CREATE TABLE IF NOT EXISTS research_intents (
     hypothesis_id TEXT PRIMARY KEY REFERENCES hypotheses(hypothesis_id),
@@ -147,7 +167,7 @@ def benchmark_binding(root, path, contract_id):
 
 def resolve_plan(root, contract, plan):
     """Use #116, or the exact sealed #117 artifact, never caller-supplied resolution."""
-    from warden.provenance import file_sha256, manifest_path_for, resolve_dataset
+    from warden.provenance import file_sha256, resolve_dataset
     from warden.sandbox_seal import verify_sandbox_contract
 
     _safe_path(root, plan.strategy_module, under="strategies")
@@ -185,7 +205,7 @@ def resolve_plan(root, contract, plan):
                       "symbols_to_drop": sorted(report.symbols_to_drop),
                       "policy_sha256": report.policy.get("sha256"),
                       "selection_group_id": report.selection_group_id or contract.selection_group_id}
-    resolution["manifest_sha256"] = file_sha256(manifest_path_for(contract.contract_id, root))
+    resolution["manifest_sha256"] = file_sha256(_contract_manifest_path(contract, root))
     resolution["dataset_path"] = contract.exploratory_data_path
     from warden.incremental import approved_policy
 
@@ -206,14 +226,14 @@ def resolve_plan(root, contract, plan):
 
 
 def require_resolution(root, contract, document):
-    from warden.provenance import file_sha256, manifest_path_for
+    from warden.provenance import file_sha256
     from warden_ops.venue_policy import load_venue_policy
 
     expected = document["resolution"]
     if (expected["spec_hash"] != contract.spec_hash()
             or expected["dataset_sha256"] != contract.data_snapshot_sha256
             or expected["dataset_path"] != contract.exploratory_data_path
-            or expected["manifest_sha256"] != file_sha256(manifest_path_for(contract.contract_id, root))):
+            or expected["manifest_sha256"] != file_sha256(_contract_manifest_path(contract, root))):
         raise ValueError("Registered research intent contract/dataset fingerprint changed")
     if expected["policy_sha256"] and load_venue_policy(root).sha256 != expected["policy_sha256"]:
         raise ValueError("Registered research intent venue policy changed")

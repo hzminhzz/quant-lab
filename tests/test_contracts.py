@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from warden.contract_source import load_recorded_contract
+from tests.conftest import sample_contract
 from warden.contracts import (
     ContractValidationError,
     HypothesisSpec,
@@ -15,7 +15,7 @@ from warden.contracts import (
 
 @pytest.fixture
 def contract():
-    return load_recorded_contract(Path.cwd(), "CRYPTO_PERPS_1H_V1")
+    return sample_contract("CRYPTO_PERPS_1H_V1")
 
 
 def test_frozen_hash_and_economic_cost(contract):
@@ -25,7 +25,7 @@ def test_frozen_hash_and_economic_cost(contract):
     assert contract.total_one_way_cost_decimal() == pytest.approx(0.0006)
     with pytest.raises(FrozenInstanceError):
         contract.taker_fee_bps = 0
-    assert load_recorded_contract(Path.cwd(), "FX_MAJORS_15M_V1").execution_mode == "QUOTE_SIDE"
+    assert sample_contract("FX_MAJORS_15M_V1").execution_mode == "QUOTE_SIDE"
 
 
 @pytest.mark.parametrize("change", [

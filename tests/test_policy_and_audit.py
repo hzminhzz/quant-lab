@@ -145,7 +145,7 @@ def test_continue_json_envelope(in_cli_repo, tmp_path):
 
 def test_untrusted_source_banner_on_register(cli_repo, in_cli_repo, tmp_path, capsys, monkeypatch):
     """Focused unit test: temp registry, temp hypothesis, stubbed integrity check."""
-    from warden.contracts import load_contract
+    from tests.conftest import sample_contract
     from warden.registry import ResearchRegistry
 
     reg = ResearchRegistry(tmp_path / "registry.db")
@@ -157,7 +157,7 @@ def test_untrusted_source_banner_on_register(cli_repo, in_cli_repo, tmp_path, ca
             self.registry = registry
 
         def resolve_contract(self, contract_id):
-            return load_contract(ROOT / "contracts/indices_1h_v2.yaml")
+            return sample_contract(contract_id)
 
     monkeypatch.setattr("warden.cli.ExperimentRunner", lambda: _Runner(reg))
     monkeypatch.setattr("warden.cli.check_worktree", lambda *a, **k: True)

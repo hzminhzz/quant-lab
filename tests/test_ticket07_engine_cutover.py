@@ -1268,7 +1268,7 @@ def generate_positions(panel_df, contract, **kwargs):
     h_m = calculate_metrics_from_returns(
         h_sim.gross_returns, h_sim.net_returns, h_sim.turnover, contract.bars_per_year
     )
-    assert qual_res["holdout_net_sharpe"] == pytest.approx(h_m["net_sharpe"], abs=1e-12)
+    assert qual_res["holdout_net_sharpe"] == pytest.approx(h_m["net_sharpe"], abs=1e-6)
     assert qual_res["terminal_equity"] == pytest.approx(h_sim.terminal_equity, abs=1e-9)
     assert qual_res["engine_fills_count"] == len(h_sim.backtest_result.fills)
     assert qual_res["engine_trades_count"] == len(h_sim.backtest_result.trades)

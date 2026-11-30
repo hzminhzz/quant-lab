@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from warden.contract_source import load_recorded_contract
+from tests.conftest import sample_contract
 from warden.contracts import ExperimentResult, HypothesisSpec
 from warden.registry import (
     HypothesisBudgetExhaustedError,
@@ -32,7 +32,7 @@ def result(run_id="RUN-1", hypothesis_id="HYP-1"):
 @pytest.fixture
 def registry(tmp_path):
     registry = ResearchRegistry(tmp_path / "registry.db")
-    contract = load_recorded_contract(Path.cwd(), "CRYPTO_PERPS_1H_V1")
+    contract = sample_contract("CRYPTO_PERPS_1H_V1")
     registry.register_contract(contract)
     hyp = HypothesisSpec("HYP-1", contract.contract_id, "Breakout", "rules_ts",
                          "Forced liquidations create trend continuation",

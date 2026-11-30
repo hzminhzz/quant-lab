@@ -1369,7 +1369,9 @@ def test_an_honest_sandbox_artifact_passes_the_seal(workspace) -> None:
     assert record["sandbox"]["contract_id"] == artifact.contract_id
     assert record["sandbox"]["policy"]["rules"]["taker_fee_bps"] == 0.6
     # A live (non-sandbox) contract is not this module's business.
-    assert verify_sandbox_contract(repo, load_contract(REPO_CONTRACT)) == {}
+    from tests.conftest import sample_contract
+
+    assert verify_sandbox_contract(repo, sample_contract("CRYPTO_PERPS_1H_V2")) == {}
 
 
 # A contract document the repository ships, used only to prove the seal skips non-sandbox

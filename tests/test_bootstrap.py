@@ -11,24 +11,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 CANONICAL_DIRECTORIES: tuple[str, ...] = (
     "contracts",
+    "contracts/policy",
+    "contracts/datasets",
     "src/warden",
-    "strategies/baselines",
-    "strategies/candidates",
+    "strategies/templates",
     "experiments/active",
-    "registry/returns",
-    "registry/predictions",
-    "cache/features",
-    "tests/acceptance",
-    "tests/experiments",
     "scripts",
+    "scripts/aistudio",
     "adapters/omp",
     "adapters/opencode",
     "adapters/claude",
     "adapters/codex",
     ".workspace/memory",
-    ".workspace/hypotheses",
-    ".workspace/literature",
-    ".workspace/plans",
 )
 
 REQUIRED_PACKAGES: tuple[str, ...] = (

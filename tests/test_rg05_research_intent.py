@@ -416,7 +416,7 @@ def test_v5_migration_preserves_historical_trial_and_receipt(tiny_repo):
 
     import numpy as np
 
-    from tests.test_attempt_lifecycle import _result
+    from tests.conftest import sample_experiment_result as _result
     from warden.registry import ResearchRegistry
 
     f = tiny_repo()

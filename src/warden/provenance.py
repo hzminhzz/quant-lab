@@ -196,8 +196,13 @@ def resolve_dataset(contract: EvaluationContract, repo_root: Path = Path("."), r
             "archived contract"
         )
     rel = getattr(contract, f"{role}_data_path")
-    dataset_key = getattr(contract.governance, "dataset_id", "") or contract.contract_id
-    manifest = manifest_path_for(dataset_key, repo_root)
+    manifest = manifest_path_for(contract.contract_id, repo_root)
+    if not manifest.is_file():
+        dataset_key = getattr(contract.governance, "dataset_id", "")
+        if dataset_key and dataset_key != contract.contract_id:
+            alt_manifest = manifest_path_for(dataset_key, repo_root)
+            if alt_manifest.is_file():
+                manifest = alt_manifest
     expected_manifest_sha = getattr(contract.governance, "dataset_manifest_sha256", "")
     record: dict | None = None
     if role == "holdout":

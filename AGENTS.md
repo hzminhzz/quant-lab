@@ -53,6 +53,9 @@
   [Research Governance](docs/RESEARCH-GOVERNANCE.md). Complete the canonical term sheet,
   resolve the exact DataRequirement, register and approve frozen intent before candidate
   implementation; independently review the exact candidate binding before scoring.
+- Epoch-2 clean slate: all new research compiles sandbox contracts via `warden resolve-data`
+  → `warden data compile` from `ml4t-data` + `contracts/policy/venue_policy.yaml`
+  (pre-v2 contracts, strategies, and experiments are preserved in git tag `archive/pre-v2-20261130`).
 - New ACTIVE candidates use native CausalModelStrategy/CausalRulesStrategy. Legacy
   generate_positions is historical replay only. Preserve full code closure and data
   identities, point-in-time inputs, mandatory execution lag, fold-local preprocessing,

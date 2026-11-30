@@ -39,6 +39,99 @@ def write_fixture_checksums(repo: Path, *protected_paths: str) -> None:
     (repo / ".warden_manifest.sha256").write_text("".join(lines), encoding="utf-8")
 
 
+def sample_contract(contract_id: str = "CRYPTO_PERPS_1H_V1", **overrides) -> EvaluationContract:
+    """Build an in-memory ``EvaluationContract`` fixture without reading repo ``contracts/*.yaml``."""
+    presets = {
+        "CRYPTO_PERPS_1H_V1": {
+            "asset_class": "crypto_perps",
+            "frequency": "1h",
+            "bars_per_year": 8760,
+            "exploratory_data_path": "data/exploratory/crypto_perps_1h.parquet",
+            "holdout_data_path": "data/holdout/crypto_perps_1h.parquet",
+            "train_start": "2024-01-01T00:00:00Z",
+            "val_start": "2025-04-01T00:00:00Z",
+            "val_end": "2025-07-01T00:00:00Z",
+            "holdout_start": "2025-07-01T00:00:00Z",
+            "holdout_end": "2026-10-25T00:00:00Z",
+            "n_folds": 4,
+            "label_horizon_bars": 4,
+            "embargo_bars": 1,
+            "execution_delay_bars": 1,
+            "execution_mode": "NEXT_BAR",
+            "taker_fee_bps": 4.0,
+            "slippage_bps": 2.0,
+            "funding_bps_per_8h": 1.0,
+            "min_expected_move_to_cost_ratio": 2.5,
+            "data_snapshot_sha256": hashlib.sha256(b"crypto_perps_1h_v1").hexdigest(),
+            "data_provenance": "verified_market",
+        },
+        "CRYPTO_PERPS_5M_V1": {
+            "asset_class": "crypto_perps",
+            "frequency": "5m",
+            "bars_per_year": 105120,
+            "exploratory_data_path": "data/exploratory/crypto_perps_5m.parquet",
+            "holdout_data_path": "data/holdout/crypto_perps_5m.parquet",
+            "train_start": "2024-01-01T00:00:00Z",
+            "val_start": "2025-04-01T00:00:00Z",
+            "val_end": "2025-07-01T00:00:00Z",
+            "holdout_start": "2025-07-01T00:00:00Z",
+            "holdout_end": "2026-10-25T00:00:00Z",
+            "n_folds": 4,
+            "label_horizon_bars": 12,
+            "embargo_bars": 1,
+            "execution_delay_bars": 1,
+            "execution_mode": "NEXT_BAR",
+            "taker_fee_bps": 4.0,
+            "slippage_bps": 2.0,
+            "funding_bps_per_8h": 1.0,
+            "min_expected_move_to_cost_ratio": 2.5,
+            "data_snapshot_sha256": hashlib.sha256(b"crypto_perps_5m_v1").hexdigest(),
+            "data_provenance": "verified_market",
+        },
+        "FX_MAJORS_15M_V1": {
+            "asset_class": "fx",
+            "frequency": "15m",
+            "bars_per_year": 25200,
+            "exploratory_data_path": "data/exploratory/fx_majors_15m.parquet",
+            "holdout_data_path": "data/holdout/fx_majors_15m.parquet",
+            "train_start": "2024-01-01T00:00:00Z",
+            "val_start": "2025-04-01T00:00:00Z",
+            "val_end": "2025-07-01T00:00:00Z",
+            "holdout_start": "2025-07-01T00:00:00Z",
+            "holdout_end": "2026-10-25T00:00:00Z",
+            "n_folds": 4,
+            "label_horizon_bars": 4,
+            "embargo_bars": 1,
+            "execution_delay_bars": 1,
+            "execution_mode": "QUOTE_SIDE",
+            "taker_fee_bps": 0.2,
+            "slippage_bps": 0.5,
+            "funding_bps_per_8h": 0.0,
+            "min_expected_move_to_cost_ratio": 2.5,
+            "data_snapshot_sha256": hashlib.sha256(b"fx_majors_15m_v1").hexdigest(),
+            "data_provenance": "verified_market",
+        },
+    }
+    raw = {"contract_id": contract_id, **presets.get(contract_id, presets["CRYPTO_PERPS_1H_V1"]), **overrides}
+    return EvaluationContract.from_dict(raw)
+
+
+def sample_experiment_result():
+    from warden.contracts import ExperimentResult
+
+    return ExperimentResult(
+        run_id="RUN-A", hypothesis_id="HYP-A", contract_id="CRYPTO_PERPS_1H_V1",
+        strategy_name="Fixture", strategy_family="rules_ts", config_hash="abc",
+        stage_reached="STAGE_3_STRESS", verdict="REVISE", gross_sharpe=1.0,
+        net_sharpe=0.5, deflated_sharpe_prob=0.6,
+        expected_max_sharpe_noise=0.1, total_trials_n=1, effective_trials_keff=1.0,
+        mean_ic=None, ic_hac_tstat=None, hit_rate=0.5, profit_factor=1.1,
+        max_drawdown_pct=2.0, annualized_turnover=10.0, breakeven_cost_bps=5.0,
+        stress_2x_cost_sharpe=0.3, param_neighbor_stability=0.8,
+        notes="Synthetic acceptance fixture only",
+    )
+
+
 @pytest.fixture
 def cli_repo(tmp_path: Path) -> Path:
     """A scratch checkout with a real empty ledger and no production inputs."""

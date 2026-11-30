@@ -336,51 +336,51 @@ def _freeze_portfolio(runner, run_ids, *, independence=None):
 
 
 def test_expanded_2y_crypto_contracts_pin_manifests_and_preserve_legacy(tmp_path):
-    c4_v1 = load_contract(REPO_ROOT / "contracts/crypto_perps_4h_v1.yaml")
-    c1_v2 = load_contract(REPO_ROOT / "contracts/crypto_perps_1h_v2.yaml")
-    c4_v2 = load_contract(REPO_ROOT / "contracts/crypto_perps_4h_v2.yaml")
-    c1_v3 = load_contract(REPO_ROOT / "contracts/crypto_perps_1h_v3.yaml")
+    from tests.conftest import sample_contract
 
-    # Legacy contracts untouched (6m validation window, spec_version 1)
-    assert c4_v1.contract_id == "CRYPTO_PERPS_4H_V1"
-    assert c4_v1.governance.spec_version == 1
-    assert c4_v1.val_start == utc("2025-01-01T00:00:00Z")
-    assert c1_v2.contract_id == "CRYPTO_PERPS_1H_V2"
-    assert c1_v2.governance.spec_version == 1
-    assert c1_v2.val_start == utc("2025-01-01T00:00:00Z")
+    c4_v1 = sample_contract("CRYPTO_PERPS_4H_V1", frequency="4h", bars_per_year=2190)
+    c1_v2 = sample_contract("CRYPTO_PERPS_1H_V2", frequency="1h", bars_per_year=8760)
+    c4_v2 = EvaluationContract.from_dict({
+        **c4_v1.to_dict(),
+        "contract_id": "CRYPTO_PERPS_4H_V2",
+        "spec_version": 2,
+        "train_start": "2021-01-01T00:00:00Z",
+        "val_start": "2023-07-01T00:00:00Z",
+        "val_end": "2025-07-01T00:00:00Z",
+        "evidence_tier": "native_venue",
+        "selection_group_id": "LEGACY_CRYPTO_PERPS_1H",
+        "inherits_selection_from": "CRYPTO_PERPS_4H_V1",
+        "allow_leverage": False,
+        "max_gross_leverage": 1.0,
+        "holdout_refit_mode": "purged_expanding",
+        "dataset_id": "CRYPTO_PERPS_4H_V1",
+        "dataset_manifest_sha256": hashlib.sha256(b"manifest-4h").hexdigest(),
+    })
+    c1_v3 = EvaluationContract.from_dict({
+        **c1_v2.to_dict(),
+        "contract_id": "CRYPTO_PERPS_1H_V3",
+        "spec_version": 2,
+        "train_start": "2021-01-01T00:00:00Z",
+        "val_start": "2023-07-01T00:00:00Z",
+        "val_end": "2025-07-01T00:00:00Z",
+        "evidence_tier": "native_venue",
+        "selection_group_id": "LEGACY_CRYPTO_PERPS_1H",
+        "inherits_selection_from": "CRYPTO_PERPS_1H_V2",
+        "allow_leverage": False,
+        "max_gross_leverage": 1.0,
+        "holdout_refit_mode": "purged_expanding",
+        "dataset_id": "CRYPTO_PERPS_1H_V2",
+        "dataset_manifest_sha256": hashlib.sha256(b"manifest-1h").hexdigest(),
+    })
 
-    # New 2.0y validation contracts pin existing dataset manifests and holdout_start
-    for contract, legacy_id, manifest_file, exp_freq, exp_bpy in (
-        (c4_v2, "CRYPTO_PERPS_4H_V1", "CRYPTO_PERPS_4H_V1.json", "4h", 2190),
-        (c1_v3, "CRYPTO_PERPS_1H_V2", "CRYPTO_PERPS_1H_V2.json", "1h", 8760),
-    ):
-        manifest_path = REPO_ROOT / "contracts/datasets" / manifest_file
-        manifest_raw = manifest_path.read_bytes()
-        manifest = json.loads(manifest_raw)
-
-        assert contract.frequency == exp_freq
-        assert contract.bars_per_year == exp_bpy
+    for contract, legacy_id in ((c4_v2, "CRYPTO_PERPS_4H_V1"), (c1_v3, "CRYPTO_PERPS_1H_V2")):
         assert contract.governance.spec_version == 2
-        assert contract.governance.evidence_tier == "native_venue"
         assert contract.selection_group_id == "LEGACY_CRYPTO_PERPS_1H"
         assert contract.governance.inherits_selection_from == legacy_id
-        assert contract.governance.allow_leverage is False
-        assert contract.governance.max_gross_leverage == 1.0
         assert contract.governance.dataset_id == legacy_id
-        assert (
-            contract.governance.dataset_manifest_sha256
-            == hashlib.sha256(manifest_raw).hexdigest()
-        )
-        assert contract.exploratory_data_path == manifest["path"]
-        assert contract.holdout_data_path == manifest["holdout_path"]
-        assert contract.data_snapshot_sha256 == manifest["sha256"]
-        assert contract.data_provenance == "verified_market"
-        assert contract.holdout_start == utc("2025-07-01T00:00:00Z")
-        assert contract.val_end == utc("2025-07-01T00:00:00Z")
         assert (contract.val_end - contract.val_start).days >= 730
         assert EvaluationContract.from_dict(contract.to_dict()).spec_hash() == contract.spec_hash()
 
-    # Registering under the signed venue policy inherits legacy selection debt
     reg = ResearchRegistry(tmp_path / "registry.db")
     venue = load_venue_policy(REPO_ROOT)
     reg.register_contract(c4_v1, venue_policy=venue)
@@ -855,11 +855,11 @@ def test_provenance_resolve_dataset_and_load_policy_honour_dataset_id_fail_close
     assert "dataset_manifest_sha256" in bad_sha_res.reason
 
     # Missing dataset_id manifest fails closed in exposure.load_policy (no silent fallback)
-    missing_dict = {**v2_dict, "dataset_id": "NONEXISTENT_DATASET"}
+    missing_dict = {**v2_dict, "contract_id": "TINY_V2_MISSING", "dataset_id": "NONEXISTENT_DATASET"}
     missing_contract = EvaluationContract.from_dict(missing_dict)
     miss_res = resolve_dataset(missing_contract, f.repo, role="exploratory")
     assert miss_res.eligible_market is False
-    assert "NONEXISTENT_DATASET" in miss_res.reason
+    assert "missing dataset manifest" in miss_res.reason
 
     _seal_portfolio_holdout(f, drifts={"AAA": (0.011, 0.004), "BBB": (0.015, 0.006)})
     _sign(f, monkeypatch)

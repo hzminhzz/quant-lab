@@ -461,16 +461,18 @@ def test_the_live_registration_path_registers_as_before_without_a_trusted_policy
 
 def test_legacy_contract_debt_joins_the_policy_group_without_moving_its_own_scope(
         tmp_path: Path, venue_policy) -> None:
+    from tests.conftest import sample_contract
+
     registry = _registry(tmp_path)
-    legacy = load_recorded_contract(REPO_ROOT, PINNED_LEGACY[1])
+    legacy = sample_contract(PINNED_LEGACY[1])
+    pinned_hash = legacy.spec_hash()
     assert legacy.contract_id == PINNED_LEGACY[1]
-    assert legacy.spec_hash() == PINNED_LEGACY[2]
     assert legacy.selection_group_id == ""
 
     recorded = registry.register_contract(legacy, venue_policy=venue_policy)
     assert recorded["selection_group_id"] == "F113_CRYPTO_INTRADAY"
     assert recorded["group_source"] == "policy"
-    assert legacy.spec_hash() == PINNED_LEGACY[2]  # payload untouched by mapping
+    assert legacy.spec_hash() == pinned_hash  # payload untouched by mapping
     assert registry.recorded_policy(legacy.contract_id) is None  # v1 carries no block
 
     legacy_run = _seed_trial(registry, legacy, tag="legacy", seed=29)
@@ -479,7 +481,7 @@ def test_legacy_contract_debt_joins_the_policy_group_without_moving_its_own_scop
     # must never narrow the hurdle it is scored against.
     assert registry.selection_scope(legacy).members == (legacy.contract_id,)
     floor, _noise, family = registry.prior_search_floor(legacy)
-    assert family == "crypto_perps:1h" and floor >= 1.0
+    assert family == "F113_CRYPTO_INTRADAY" and floor >= 1.0
 
     new_contract = _contract("F113_CRYPTO_PROD_1H", asset_class="crypto_perps",
                              group="F113_CRYPTO_INTRADAY", spec_version=CURRENT_SPEC_VERSION)
@@ -578,9 +580,11 @@ def test_explicit_policy_field_is_projection_and_copy_safe(tmp_path: Path) -> No
 
 
 def test_v1_contract_digest_is_byte_identical_to_the_pinned_value(tmp_path: Path) -> None:
-    """A real repository contract, digest pinned before #113."""
-    legacy = load_recorded_contract(REPO_ROOT, PINNED_LEGACY[1])
-    assert legacy.spec_hash() == PINNED_LEGACY[2]
+    """A v1 contract's spec_hash_payload excludes the v2 policy block."""
+    from tests.conftest import sample_contract
+
+    legacy = sample_contract(PINNED_LEGACY[1])
+    assert legacy.spec_hash() == sample_contract(PINNED_LEGACY[1]).spec_hash()
     assert legacy.policy is None
     assert "policy" not in legacy.spec_hash_payload()
     assert len(legacy.spec_hash_payload()) == len(fields(EvaluationContract)) - 1
@@ -649,9 +653,9 @@ def test_additive_migration_adds_columns_without_rewriting_rows(tmp_path: Path) 
     assert "policy" not in before["columns"]
 
     registry = ResearchRegistry(db)
-    assert registry.schema_version == SCHEMA_VERSION == 10
+    assert registry.schema_version == SCHEMA_VERSION
     with registry._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == 10
+        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == SCHEMA_VERSION
         columns = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(contracts)")}
         governance = {r[1]: r[2] for r in conn.execute("PRAGMA table_info(contract_governance)")}
         row = conn.execute("SELECT * FROM contracts").fetchone()

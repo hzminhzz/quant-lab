@@ -18,7 +18,7 @@ This index changes no permissions or scientific rules.
 | Recover a failed or interrupted step | [BLOCKER-RECOVERY.md](docs/BLOCKER-RECOVERY.md), [EXIT-CODES.md](docs/EXIT-CODES.md) | Admission/effect status first; existing receipt before retry |
 | Find previous failures or related studies | [Outcome-memory history](docs/RESEARCH-OUTCOME-MEMORY-20261102.md), current lessons and outcome index | Current registry plus unreconciled branch evidence; historical counts are dated |
 | Prepare release or production migration | [Operations](docs/AGENT-CONTROL-OPERATIONS.md), [Trusted appliance ADR](docs/adr/2026-11-27-trusted-research-appliance.md) | Actual permissions, immutable release, compatible ledger, exact gate receipt and separate scientific decisions |
-| Review earlier architecture/history | [Archive index](docs/archive/README.md), [state-machine transitions](docs/STATE-MACHINE-TRANSITIONS-20261107.md) | Original evidence date/revision; do not execute archived command recipes blindly |
+| Review pre-Epoch-2 history | Git tag `archive/pre-v2-20261130` | Pre-refactor strategies, experiments, and legacy v1 contracts are preserved read-only in that tag |
 
 ## Ownership map
 
@@ -45,3 +45,9 @@ This index changes no permissions or scientific rules.
   scientific qualification, deployment and trading authority separate.
 - Proposed control operations are unavailable until advertised and verified.
   Use the current runbook's supported interface in the meantime.
+
+## Compiled context & Repomix views
+
+- **1-read live inventory:** [.repomix/REPO_ATLAS.md](.repomix/REPO_ATLAS.md) — auto-generated table of active `contracts/*.yaml` × dataset manifests × attestations, SQLite `SCHEMA_VERSION` tables/triggers, CLI/policy authority matrix, and `src/warden*` module map. Refresh via `uv run --frozen python scripts/aistudio/build_atlas.py`.
+- **Repomix Agent Skill (Hermes & Agy):** `quant-lab-codebase-ref` (`.agents/skills/quant-lab-codebase-ref/`, symlinked to `~/.hermes/skills/` and `~/.agents/skills/`). Refresh via `uv run --frozen python scripts/aistudio/pack.py --skill`.
+- **Focused Repomix domain views:** `uv run --frozen python scripts/aistudio/pack.py --view <domain> -o /tmp/view.xml` (`core-map`, `gates`, `data`, `qualification`, `ledger`, `research`), or `--mode twin --targets ...` for an AST-closed executable twin.

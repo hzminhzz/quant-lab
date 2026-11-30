@@ -217,8 +217,7 @@ def test_run_spec_fails_before_stage0_or_reservation(pre_rg05_policy, tmp_path: 
 # ---------------------------------------------------------------------------
 
 def test_no_holdout_staging_fallback_remains() -> None:
-    for rel in ("scripts/salvage_multi_asset.py", "scripts/salvage_crypto.py",
-                "tests/test_multi_asset_salvage.py"):
+    for rel in ("scripts/salvage_multi_asset.py", "scripts/salvage_crypto.py"):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert "holdout_staging" not in text, f"{rel} still references the holdout staging fallback"
 

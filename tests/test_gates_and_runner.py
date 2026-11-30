@@ -70,7 +70,9 @@ def test_hac_tstat_and_family_gates() -> None:
 
 
 def test_simulate_positions_delay_and_signed_funding() -> None:
-    contract = load_recorded_contract(Path.cwd(), "CRYPTO_PERPS_1H_V1")
+    from tests.conftest import sample_contract
+
+    contract = sample_contract("CRYPTO_PERPS_1H_V1")
     n_bars, n_assets = 10, 2
     positions = np.ones((n_bars, n_assets))
     returns = np.full((n_bars, n_assets), 0.01)
@@ -91,12 +93,28 @@ def test_simulate_positions_delay_and_signed_funding() -> None:
 
 
 def test_linear_baseline_required_gate(pre_rg05_policy, tmp_path: Path) -> None:
-    reg = ResearchRegistry(tmp_path / "reg.db")
-    runner = ExperimentRunner(registry=reg, repo_root=Path("."), allow_legacy_replay=True)
+    import yaml
+    from tests.conftest import sample_contract
 
-    # Contract & Hypothesis registration.  Screening is new work, so the contract must be
-    # live: #114 refuses an archived id before the linear-first gate could even fire.
-    contract = load_active_contract(Path.cwd(), "CRYPTO_PERPS_5M_V1")
+    reg = ResearchRegistry(tmp_path / "reg.db")
+    contract = sample_contract("CRYPTO_PERPS_5M_V1")
+    (tmp_path / "contracts").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "contracts" / "crypto_perps_5m_v1.yaml").write_text(
+        yaml.safe_dump(contract.to_dict(), sort_keys=False), encoding="utf-8"
+    )
+    strat = tmp_path / "strategies" / "candidates" / "cs_lgbm_1h.py"
+    strat.parent.mkdir(parents=True, exist_ok=True)
+    strat.write_text(
+        "class _Pipe:\n"
+        "    def compute(self, bars_df, contract):\n"
+        "        return bars_df\n\n"
+        "pipeline = _Pipe()\n\n"
+        "def build_estimator(contract, params):\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    runner = ExperimentRunner(registry=reg, repo_root=tmp_path, allow_legacy_replay=True)
+
     reg.register_contract(contract)
 
     from warden.contracts import HypothesisSpec

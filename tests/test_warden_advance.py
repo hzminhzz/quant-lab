@@ -198,7 +198,7 @@ def test_advance_never_overwrites_existing_audit(tiny_repo) -> None:
 
     import numpy as np
 
-    from tests.test_attempt_lifecycle import _result
+    from tests.conftest import sample_experiment_result as _result
     from warden.contracts import canonical_json
 
     hyp = HypothesisSpec(
@@ -384,7 +384,7 @@ def test_advance_audits_third_trial_unaudited_candidate(tiny_repo) -> None:
 
     import numpy as np
 
-    from tests.test_attempt_lifecycle import _result
+    from tests.conftest import sample_experiment_result as _result
     from warden.contracts import canonical_json
 
     hyp = HypothesisSpec(
@@ -427,7 +427,7 @@ def test_advance_audit_error_without_evidence_requires_review(
 
     import numpy as np
 
-    from tests.test_attempt_lifecycle import _result
+    from tests.conftest import sample_experiment_result as _result
     from warden.contracts import canonical_json
 
     hyp = HypothesisSpec(

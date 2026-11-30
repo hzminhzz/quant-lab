@@ -38,3 +38,6 @@ build/
 
 # Warden invocation audit log (operational, not evidence)
 .workspace/audit/
+
+# Repomix-generated codebase reference skill (regenerated locally via scripts/aistudio/pack.py --skill)
+.agents/skills/quant-lab-codebase-ref/

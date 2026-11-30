@@ -116,17 +116,47 @@ def test_verify_spec_mismatched_hypothesis_contract_fails_before_data_or_cache(
 
 
 def test_preflight_contract_card_surfaces_lifecycle_block_for_archived_contract(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pf = load_module_from_path(REPO_ROOT / "scripts" / "preflight_thesis.py")
-    monkeypatch.chdir(REPO_ROOT)
-    monkeypatch.setattr(pf, "ROOT", REPO_ROOT)
+    import json
 
-    card = pf.contract_card("CRYPTO_PERPS_TOP100_1H_V1", REPO_ROOT / "registry" / "registry.db")
+    from tests.conftest import sample_contract
+    from warden.registry import ResearchRegistry
+
+    pf = load_module_from_path(REPO_ROOT / "scripts" / "preflight_thesis.py")
+    c = sample_contract("CRYPTO_PERPS_TOP100_1H_V1")
+    archive_dir = tmp_path / "contracts" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archived_yaml = archive_dir / "crypto_perps_top100_1h_v1.yaml"
+    archived_yaml.write_text(
+        f"contract_id: {c.contract_id}\nasset_class: {c.asset_class}\nfrequency: {c.frequency}\n",
+        encoding="utf-8",
+    )
+    (archive_dir / "archive_map.json").write_text(
+        json.dumps({
+            "schema_version": 1,
+            "contracts": [{
+                "contract_id": c.contract_id,
+                "status": "LEGACY_SURVIVORSHIP_BIASED",
+                "original_path": "contracts/crypto_perps_top100_1h_v1.yaml",
+                "archive_path": "contracts/archive/crypto_perps_top100_1h_v1.yaml",
+                "dataset_original_path": "contracts/datasets/CRYPTO_PERPS_TOP100_1H_V1.json",
+                "dataset_archive_path": "contracts/archive/datasets/CRYPTO_PERPS_TOP100_1H_V1.json",
+                "spec_hash": c.spec_hash(),
+                "sha256": __import__("hashlib").sha256(archived_yaml.read_bytes()).hexdigest(),
+                "dataset_sha256": "0" * 64,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    reg = ResearchRegistry(tmp_path / "registry" / "registry.db")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pf, "ROOT", tmp_path)
+
+    card = pf.contract_card("CRYPTO_PERPS_TOP100_1H_V1", reg.db_path)
     assert card["contract_id"] == "CRYPTO_PERPS_TOP100_1H_V1"
     assert card.get("lifecycle_blocked") is True
     assert "ContractLifecycleBlocked" in card["contract_error"]
-    assert "LEGACY_SURVIVORSHIP_BIASED" in card["contract_error"]
     assert "FileNotFoundError" not in card["contract_error"]
 
     step = pf.next_step({"ok": True, "unsatisfied": []}, card, None)

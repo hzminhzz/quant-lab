@@ -42,6 +42,27 @@ def manifest_path_for(contract_id: str, repo_root: Path | str = Path(".")) -> Pa
     root = Path(repo_root)
     directory = SANDBOX_MANIFEST_DIR if is_sandbox_contract(root, contract_id) else MANIFEST_DIR
     return root / directory / f"{contract_id}.json"
+
+
+def dataset_manifest_path(contract, repo_root: Path | str = Path(".")) -> Path:
+    """The dataset manifest a contract resolves, honouring a declared ``dataset_id``.
+
+    Contracts rewritten by PR-4 pin ``dataset_id`` while the manifest file is named after
+    the dataset, so keying on ``contract_id`` alone raises FileNotFoundError or silently
+    finds nothing. The contract-named file still wins when it exists, preserving legacy
+    behaviour; otherwise the dataset-named file in the same namespace is used. The
+    namespace always comes from the contract, so a compiled sandbox artifact can never
+    resolve production evidence.
+    """
+    manifest = manifest_path_for(contract.contract_id, repo_root)
+    if manifest.is_file():
+        return manifest
+    dataset_key = str(getattr(contract.governance, "dataset_id", "") or "")
+    if dataset_key and dataset_key != contract.contract_id:
+        alt = manifest.with_name(f"{dataset_key}.json")
+        if alt.is_file():
+            return alt
+    return manifest
 #: Human-held attestations of *origin* (see ``warden_evidence.data_admission``).  Absent
 #: directory means "no attestation exists", which is a state, not an error.
 ATTESTATION_DIR = Path("contracts") / "attestations"

@@ -44,7 +44,7 @@ def manifest_path_for(contract_id: str, repo_root: Path | str = Path(".")) -> Pa
     return root / directory / f"{contract_id}.json"
 
 
-def dataset_manifest_path(contract, repo_root: Path | str = Path(".")) -> Path:
+def dataset_manifest_for(contract, repo_root: Path | str = Path(".")) -> Path:
     """The dataset manifest a contract resolves, honouring a declared ``dataset_id``.
 
     Contracts rewritten by PR-4 pin ``dataset_id`` while the manifest file is named after

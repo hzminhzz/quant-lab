@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import tempfile
@@ -433,6 +434,52 @@ class SelectionScope:
     @property
     def scoped_by_group(self) -> bool:
         return bool(self.group_id)
+
+
+_PARENT_DAILY_KEYS = ("sr_2x_daily", "sr_delay1_daily", "max_drawdown_pct")
+
+
+def _finite_float(value: object) -> float | None:
+    """``float(value)`` when finite, else ``None`` (absent and NaN are both unusable)."""
+    if value is None:
+        return None
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _parent_v2_metrics(diagnostics_json: str | None) -> dict[str, float | None] | None:
+    """v2 daily metrics from a parent trial's diagnostics, or ``None`` when unusable.
+
+    Malformed JSON, a non-object document, or a present-but-non-finite metric makes the
+    whole record unusable. The caller then reports a missing parent stream, so the overlay
+    is rejected rather than compared against substituted bar-level values (RG-07 fail
+    closed, RG-02 degenerate statistics are inconclusive).
+    """
+    if not diagnostics_json:
+        return {key: None for key in _PARENT_DAILY_KEYS}
+    try:
+        doc = json.loads(diagnostics_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    stage = doc.get("v2_stage3")
+    metrics = stage.get("metrics") if isinstance(stage, dict) else None
+    if not isinstance(metrics, dict):
+        return {key: None for key in _PARENT_DAILY_KEYS}
+    out: dict[str, float | None] = {}
+    for key in _PARENT_DAILY_KEYS:
+        if key not in metrics:
+            out[key] = None
+            continue
+        value = _finite_float(metrics[key])
+        if value is None:
+            return None
+        out[key] = value
+    return out
 
 
 class ResearchRegistry:
@@ -2384,18 +2431,17 @@ class ResearchRegistry:
         # The v2 Stage 3 metrics live in diagnostics_json; an overlay child must compare
         # against the parent's daily-cost-stress and daily drawdown, not the bar-level
         # columns, which are not comparable at intraday cadences.
-        parent_diag: dict = {}
-        if row[10]:
-            try:
-                parsed = json.loads(row[10])
-                if isinstance(parsed, dict):
-                    parent_diag = parsed
-            except (TypeError, ValueError):
-                parent_diag = {}
-        parent_s3 = parent_diag.get("v2_stage3")
-        parent_metrics = parent_s3.get("metrics") if isinstance(parent_s3, dict) else None
-        if not isinstance(parent_metrics, dict):
-            parent_metrics = {}
+        parent_metrics = _parent_v2_metrics(row[10])
+        if parent_metrics is None:
+            return None
+        stress_2x = _finite_float(row[8])
+        delay_plus1 = _finite_float(row[9])
+        # An overlay cannot be judged without a parent cost-stress baseline; a missing or
+        # non-finite pair must reject, never fall through to the 0.0 default in the gate.
+        if (parent_metrics["sr_2x_daily"] is None and stress_2x is None) or (
+            parent_metrics["sr_delay1_daily"] is None and delay_plus1 is None
+        ):
+            return None
         return {
             "run_id": str(row[0]),
             "net_returns": arr,
@@ -2405,11 +2451,11 @@ class ResearchRegistry:
             "cvar_99_pct": float(row[5] or 0.0),
             "simulation_epoch": str(row[6] or DEFAULT_SIMULATION_EPOCH),
             "data_snapshot_sha256": str(row[7] or ""),
-            "stress_2x_cost_sharpe": None if row[8] is None else float(row[8]),
-            "delay_plus1_sharpe": None if row[9] is None else float(row[9]),
-            "sr_2x_daily": parent_metrics.get("sr_2x_daily"),
-            "sr_delay1_daily": parent_metrics.get("sr_delay1_daily"),
-            "daily_max_drawdown_pct": parent_metrics.get("max_drawdown_pct"),
+            "stress_2x_cost_sharpe": stress_2x,
+            "delay_plus1_sharpe": delay_plus1,
+            "sr_2x_daily": parent_metrics["sr_2x_daily"],
+            "sr_delay1_daily": parent_metrics["sr_delay1_daily"],
+            "daily_max_drawdown_pct": parent_metrics["max_drawdown_pct"],
         }
 
     def prior_search_floor(self, contract: EvaluationContract):

@@ -151,7 +151,7 @@ def benchmark_binding(root, path, contract_id):
 
 def resolve_plan(root, contract, plan):
     """Use #116, or the exact sealed #117 artifact, never caller-supplied resolution."""
-    from warden.provenance import dataset_manifest_path, file_sha256, resolve_dataset
+    from warden.provenance import dataset_manifest_for, file_sha256, resolve_dataset
     from warden.sandbox_seal import verify_sandbox_contract
 
     _safe_path(root, plan.strategy_module, under="strategies")
@@ -189,7 +189,7 @@ def resolve_plan(root, contract, plan):
                       "symbols_to_drop": sorted(report.symbols_to_drop),
                       "policy_sha256": report.policy.get("sha256"),
                       "selection_group_id": report.selection_group_id or contract.selection_group_id}
-    resolution["manifest_sha256"] = file_sha256(dataset_manifest_path(contract, root))
+    resolution["manifest_sha256"] = file_sha256(dataset_manifest_for(contract, root))
     resolution["dataset_path"] = contract.exploratory_data_path
     from warden.incremental import approved_policy
 
@@ -210,14 +210,14 @@ def resolve_plan(root, contract, plan):
 
 
 def require_resolution(root, contract, document):
-    from warden.provenance import dataset_manifest_path, file_sha256
+    from warden.provenance import dataset_manifest_for, file_sha256
     from warden_ops.venue_policy import load_venue_policy
 
     expected = document["resolution"]
     if (expected["spec_hash"] != contract.spec_hash()
             or expected["dataset_sha256"] != contract.data_snapshot_sha256
             or expected["dataset_path"] != contract.exploratory_data_path
-            or expected["manifest_sha256"] != file_sha256(dataset_manifest_path(contract, root))):
+            or expected["manifest_sha256"] != file_sha256(dataset_manifest_for(contract, root))):
         raise ValueError("Registered research intent contract/dataset fingerprint changed")
     if expected["policy_sha256"] and load_venue_policy(root).sha256 != expected["policy_sha256"]:
         raise ValueError("Registered research intent venue policy changed")

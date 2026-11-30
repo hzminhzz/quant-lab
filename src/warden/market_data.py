@@ -49,7 +49,7 @@ from warden.contracts import (
 from warden.provenance import (
     DatasetProvenanceError,
     DatasetResolution,
-    dataset_manifest_path,
+    dataset_manifest_for,
     resolve_contract_governance,
     resolve_dataset,
 )
@@ -440,7 +440,7 @@ class MarketDataGateway:
         the builder's claim to the panel.  It never promotes provenance: eligibility still
         comes from :func:`resolve_dataset` and the contract's own declaration.
         """
-        manifest = dataset_manifest_path(contract, self.repo_root)
+        manifest = dataset_manifest_for(contract, self.repo_root)
         if not manifest.is_file():
             return {}
         try:

@@ -2,7 +2,9 @@
 
 ## Start here
 
-- Activate OptMem: run `~/.optmem/memo wake` at session start and follow its output.
+- Activate OptMem: run `~/.optmem/memo wake` at session start and follow its output
+  (for tasks with explicit pinned handoff docs, use targeted `~/.optmem/memo recall <regex>`
+  on demand instead of full multi-part `memo wake`).
   Record durable discoveries with `~/.optmem/memo note "<one line, max 280 bytes>"`;
   complete requested compression before the next action. Never edit its store directly.
   Use `memo recall`/ `memo zoom` for older context. Subagents do not write OptMem.
@@ -33,10 +35,12 @@
 
 ## Engineering vs operations
 
-- Use isolated development worktrees and the frozen uv environment. No canonical
+- Use isolated development worktrees and the frozen uv environment (`uv sync --frozen`
+  once per dev worktree; in read-only worktrees that must stay untracked-clean, invoke an
+  existing `.venv/bin/python` directly). No canonical
   registry, exploratory data or cache symlinks in verification. Tests use disposable
   fixtures, never live state. Migrations rehearse on an independent SQLite backup.
-- Use the installed appliance launcher for operational state/effects, not a mutable
+- Use the installed appliance launcher (`/home/quant/dev/quant-lab-appliance/warden`) for operational state/effects, not a mutable
   checkout's CLI, MCP or legacy scheduler. Report caller checkout and runtime separately.
   See [operations](docs/AGENT-CONTROL-OPERATIONS.md) for exact commands, lifecycle,
   release receipts, writer quiescence, halt/recovery and known legacy limitations.

@@ -422,6 +422,39 @@ def test_p1_5_chunked_upload_and_local_fallback(tmp_path: Path) -> None:
     assert dl_attempts == 2
 
 
+def test_remote_wrapper_and_detached_script_ast_valid() -> None:
+    import ast
+
+    for detached in (False, True):
+        wrapper_src = cr._build_remote_wrapper_script(
+            job_id="ast-check",
+            command=["python3", "run.py"],
+            pip_packages=["polars==2.0.0"],
+            pool_mode=True,
+            manifests={},
+            detached=detached,
+        )
+        tree = ast.parse(wrapper_src)
+        if detached:
+            # Extract the literal string passed to runner_py.write_text(...) and parse it too.
+            found_detached = False
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "write_text"
+                    and node.args
+                    and isinstance(node.args[0], ast.JoinedStr)
+                ):
+                    parts = [
+                        v.value if isinstance(v, ast.Constant) else "0"
+                        for v in node.args[0].values
+                    ]
+                    ast.parse("".join(parts))
+                    found_detached = True
+            assert found_detached
+
+
 def test_warden_control_inspect_research_context(tmp_path: Path) -> None:
     from warden.registry import ResearchRegistry
     from warden_ops.control import Control

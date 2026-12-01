@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - name: Lint modified compute & control surfaces
+        run: >
+          uv run --frozen ruff check
+          scripts/compute_runner.py
+          scripts/pilot_colab_acceptance.py
+          src/warden_ops/control.py
+          src/warden_ops/control_contracts.py
+          src/warden_ops/readonly.py
+          tests/test_compute_runner.py
+      - name: Warden worktree integrity
+        run: uv run --frozen warden check-worktree
+      - name: Test compute_runner & agent-control suites
+        run: uv run --frozen pytest tests/test_compute_runner.py tests/test_ac*.py -q

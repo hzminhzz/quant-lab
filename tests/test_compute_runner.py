@@ -393,6 +393,34 @@ def test_p1_5_chunked_upload_and_local_fallback(tmp_path: Path) -> None:
     assert res_fb.exit_code == 0
     assert res_fb.fallback_reason == "colab_alloc_failed:CalledProcessError"
 
+    # Transient download failure is retried and succeeds
+    dl_attempts = 0
+
+    def cli_transient_dl(self, cfg_path, args, *, timeout_s=120, check=True):
+        nonlocal dl_attempts
+        if args[0] == "exec" and "POLL_DONE:" in Path(args[args.index("-f") + 1]).read_text():
+            return subprocess.CompletedProcess(args, 0, stdout="POLL_DONE:0\n", stderr="")
+        if args[0] == "download":
+            dl_attempts += 1
+            if dl_attempts == 1:
+                raise subprocess.CalledProcessError(1, args, stderr="ConnectionResetError(104)")
+            _make_valid_out_tar(Path(args[-1]))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    spec_dl = cr.JobSpec(
+        job_id="dl-retry", command=[sys.executable, "noop.py"], code_paths=["noop.py"],
+        dataset_slices=[cr.DatasetSliceSpec(dataset_id="raw", source_path=pq_path)],
+        output_dir=str(tmp_path / "out_dl_retry"),
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+    with (
+        mock.patch.object(cr.ColabRunner, "_run_cli", cli_transient_dl),
+        mock.patch.object(cr.time, "sleep"),
+    ):
+        res_dl = cr.ColabRunner(repo_root=tmp_path).run(spec_dl)
+    assert res_dl.exit_code == 0
+    assert dl_attempts == 2
+
 
 def test_warden_control_inspect_research_context(tmp_path: Path) -> None:
     from warden.registry import ResearchRegistry

@@ -1267,6 +1267,25 @@ class ColabRunner:
             check=check,
         )
 
+    def _run_cli_with_retry(
+        self,
+        cfg_path: Path,
+        args: list[str],
+        *,
+        timeout_s: int = 180,
+        max_attempts: int = 3,
+        backoff_s: float = 2.0,
+    ) -> subprocess.CompletedProcess[str]:
+        """Retry idempotent file transfers (upload/download) on transient CLI/HTTP errors."""
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return self._run_cli(cfg_path, args, timeout_s=timeout_s, check=True)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if attempt >= max_attempts:
+                    raise
+                time.sleep(backoff_s * attempt)
+        raise AssertionError("unreachable")
+
     def _session_exists(self, cfg_path: Path, session: str) -> bool:
         proc = self._run_cli(cfg_path, ["sessions"], timeout_s=30, check=False)
         if proc.returncode != 0:
@@ -1550,7 +1569,7 @@ class ColabRunner:
                         )
                         for local_p, remote_p in upload_pairs:
                             upload_bytes += local_p.stat().st_size
-                            self._run_cli(
+                            self._run_cli_with_retry(
                                 cfg_path,
                                 ["upload", "-s", session, str(local_p), remote_p],
                                 timeout_s=180,
@@ -1595,7 +1614,7 @@ class ColabRunner:
 
                         t_ret0 = time.monotonic()
                         out_tar = tmp / f"out_{safe_job}.tar.gz"
-                        self._run_cli(
+                        self._run_cli_with_retry(
                             cfg_path,
                             ["download", "-s", session, f"/content/out_{safe_job}.tar.gz", str(out_tar)],
                             timeout_s=180,

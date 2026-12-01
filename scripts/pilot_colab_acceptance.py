@@ -281,8 +281,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=Path("/tmp/ql-colab-pilot"))
     args = parser.parse_args(argv)
     report = run_pilot(args)
+    wa = report["workload_a"]
+    wb = report["workload_b"]
+    passed = (
+        wa.get("local_exit_code") == 0
+        and wa.get("colab_exit_code") == 0
+        and wa.get("output_parity_sha256_match") is True
+        and wa.get("idempotent_replay_reused_cache") is True
+        and wb.get("all_exit_zero") is True
+        and float(wb.get("transfer_reduction_pct", 0.0)) >= 70.0
+        and wb.get("remaining_active_sessions") == []
+    )
+    report["acceptance_passed"] = passed
     print(json.dumps(report, indent=2))
-    return 0
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

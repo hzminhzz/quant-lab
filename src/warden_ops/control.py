@@ -158,18 +158,25 @@ class Control:
         compute_out = self.caller_root / ".workspace" / "compute_out"
         local_receipts: list[dict] = []
         if compute_out.is_dir() and not compute_out.is_symlink():
-            for p in sorted(compute_out.rglob("job_receipt_*.json"))[: request.limit]:
+            for p in sorted(compute_out.rglob("job_receipt_*.json")):
+                if len(local_receipts) >= request.limit:
+                    break
                 if p.is_symlink() or any(par.is_symlink() for par in p.parents if par != compute_out):
                     continue
                 try:
                     doc = json.loads(p.read_text(encoding="utf-8"))
+                    if request.hypothesis_id and doc.get("hypothesis_id") != request.hypothesis_id:
+                        continue
                     local_receipts.append({
                         "job_id": doc.get("job_id"),
                         "job_key": doc.get("job_key"),
+                        "hypothesis_id": doc.get("hypothesis_id"),
                         "backend": doc.get("backend"),
                         "hw_profile": doc.get("hw_profile"),
                         "exit_code": doc.get("exit_code"),
                         "teardown_status": doc.get("teardown_status"),
+                        "manifest_present": (p.parent / "output_manifest.json").is_file(),
+                        "attribution": "exact_hypothesis_id" if request.hypothesis_id else "unfiltered_workspace",
                         "sweep_id": (doc.get("tier1_sweep_receipt") or {}).get("sweep_id"),
                         "receipt_path": str(p.relative_to(self.caller_root)),
                     })

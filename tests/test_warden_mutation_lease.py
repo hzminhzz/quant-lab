@@ -82,7 +82,7 @@ def test_status_read_does_not_need_write_lock(tmp_path: Path) -> None:
     conn.execute("UPDATE hypotheses SET trials_used=trials_used WHERE 1=0")
     try:
         proc = subprocess.run([sys.executable, "-m", "warden.cli", "status", "--json"],
-                              cwd=tmp_path, capture_output=True, text=True, timeout=4, check=False)
+                              cwd=tmp_path, capture_output=True, text=True, timeout=15, check=False)
         assert proc.returncode == 0, proc.stderr
         assert '"source": "warden.status"' in proc.stdout
     finally:

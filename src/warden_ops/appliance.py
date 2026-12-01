@@ -500,7 +500,15 @@ class Appliance:
                 raise ValueError("configured timer definition is not a file: " + unit)
             definitions[unit] = (target, file_sha256(target))
         if timers:
-            _command(["systemctl", "--user", "disable", "--now", *timers])
+            for unit in timers:
+                try:
+                    _command(["systemctl", "--user", "disable", "--now", unit])
+                except subprocess.CalledProcessError:
+                    # A linked definition is removed before disable reports failure on
+                    # this host; the restore loop below re-links exactly that definition.
+                    if _command(["systemctl", "--user", "show", unit, "-p",
+                                 "LoadState", "--value"]) != "not-found":
+                        raise
         for unit, (target, sha256) in definitions.items():
             # disable also removes externally linked unit definitions on this host.
             # Restore the same definition, without recreating enablement or starting it.

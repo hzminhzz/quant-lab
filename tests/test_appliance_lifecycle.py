@@ -473,17 +473,7 @@ def test_tampered_selection_evidence_blocks_activation(installed):
         appliance.transition(release, request_id="tampered-selection")
 
 
-def test_pause_preserves_linked_timer_definition_without_enabling_it(installed, monkeypatch):
-    import warden_ops.appliance as module
-
-    appliance, _release, db = installed
-    timer, service = "fixture-writer.timer", "fixture-writer.service"
-    definition = appliance.home.parent / timer
-    definition.write_text("[Timer]\nOnActiveSec=1h\n")
-    link = appliance.home / timer
-    link.symlink_to(definition)
-    appliance.config["writer_units"] = [timer, service]
-    state = {"enabled": True, "active": "active"}
+def _linked_timer_systemctl(*, timer, service, definition, link, state, disable_fault=False):
     calls = []
 
     def systemctl(argv, **kwargs):
@@ -504,6 +494,8 @@ def test_pause_preserves_linked_timer_definition_without_enabling_it(installed, 
             assert argv[3:] == ["--now", timer]
             state.update(enabled=False, active="failed")
             link.unlink()  # systemd removes a user-linked unit definition as well as enablement.
+            if disable_fault:
+                raise subprocess.CalledProcessError(5, argv)
             return ""
         if action == "link":
             assert argv[3:] == [str(definition)]
@@ -514,6 +506,26 @@ def test_pause_preserves_linked_timer_definition_without_enabling_it(installed, 
             state["active"] = "inactive"
             return ""
         raise AssertionError(argv)
+
+    return systemctl, calls
+
+
+@pytest.mark.parametrize("disable_fault", [False, True])
+def test_pause_preserves_linked_timer_definition_without_enabling_it(installed, monkeypatch, disable_fault):
+    import warden_ops.appliance as module
+
+    appliance, _release, db = installed
+    timer, service = "fixture-writer.timer", "fixture-writer.service"
+    definition = appliance.home.parent / timer
+    definition.write_text("[Timer]\nOnActiveSec=1h\n")
+    link = appliance.home / timer
+    link.symlink_to(definition)
+    appliance.config["writer_units"] = [timer, service]
+    state = {"enabled": True, "active": "active"}
+
+    systemctl, calls = _linked_timer_systemctl(
+        timer=timer, service=service, definition=definition, link=link, state=state,
+        disable_fault=disable_fault)
 
     before = history(db)
     monkeypatch.setattr(module, "_command", systemctl)

@@ -486,14 +486,17 @@ class ReadOnlyResearchRegistry(ResearchRegistry):
 
             try:
                 contract_ids = sorted({c["contract_id"] for c in candidates if c.get("contract_id")})
-                if hypothesis_id and contract_ids:
-                    marks = ",".join("?" * len(contract_ids))
-                    rows = conn.execute(
-                        "SELECT sweep_id, selection_group_id, contract_id, n_cells, k_eff_tier1, "
-                        "code_sha256, dataset_sha256, created_at FROM tier1_sweeps "
-                        f"WHERE contract_id IN ({marks}) ORDER BY created_at DESC LIMIT ?",
-                        (*contract_ids, bound),
-                    ).fetchall()
+                if hypothesis_id:
+                    if contract_ids:
+                        marks = ",".join("?" * len(contract_ids))
+                        rows = conn.execute(
+                            "SELECT sweep_id, selection_group_id, contract_id, n_cells, k_eff_tier1, "
+                            "code_sha256, dataset_sha256, created_at FROM tier1_sweeps "
+                            f"WHERE contract_id IN ({marks}) ORDER BY created_at DESC LIMIT ?",
+                            (*contract_ids, bound),
+                        ).fetchall()
+                    else:
+                        rows = []
                 else:
                     rows = conn.execute(
                         "SELECT sweep_id, selection_group_id, contract_id, n_cells, k_eff_tier1, "
@@ -510,5 +513,6 @@ class ReadOnlyResearchRegistry(ResearchRegistry):
             "candidates": candidates,
             "bindings": bindings,
             "tier1_sweeps": tier1_sweeps,
+            "tier1_sweeps_scope": "contract_linked" if hypothesis_id else "unfiltered_recent",
             "missing_tables": missing_tables,
         }

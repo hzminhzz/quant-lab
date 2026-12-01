@@ -14,8 +14,8 @@
 |---|---|---|---|---|---|
 | Data prep, slice fencing, manifest hashing, unit/smoke tests (`<10s`, `<50 MB`) | **VPS Local** | VPS | Local subprocess | Host resource policy | N/A |
 | Warden admission, `registry.db` writes, Tier-2 scoring, sealed holdout | **VPS Warden-Only** | VPS Appliance | `quant-lab-appliance` | Single writer lease | **None** (never on Colab) |
-| Single heavy causal feature build, ML4T training, exploratory backtest | **Colab CPU High-RAM** | `8 vCPU / 50.99 GiB` | Ephemeral or pooled | Max `3` concurrent sessions | `--fallback-to-local` (`fallback_reason` recorded) |
-| Multi-job parameter sweep, sensitivity/robustness grid (shared slice) | **Colab CPU High-RAM Pool** | `8 vCPU / 50.99 GiB` | `session_pool` + `batch` | Max `3` pools / `1` job per pool lock | `--fallback-to-local` (`fallback_reason` recorded) |
+| Single heavy causal feature build, ML4T training, exploratory backtest | **Colab CPU High-RAM** | `8 vCPU / 50.99 GiB` | Ephemeral or pooled | Max `3` concurrent sessions | `JobSpec.fallback_to_local: true` (`fallback_reason` recorded) |
+| Multi-job parameter sweep, sensitivity/robustness grid (shared slice) | **Colab CPU High-RAM Pool** | `8 vCPU / 50.99 GiB` | `session_pool` + `batch` | Max `3` pools / `1` job per pool lock | `JobSpec.fallback_to_local: true` (`fallback_reason` recorded) |
 | Deep learning / PyTorch / GPU-accelerated training | **Colab GPU** | `T4` (`15 GiB` VRAM) + `high_mem` | Hardware-keyed `session_pool` | Max `1–2` GPU sessions | Colab CPU High-RAM or VPS local |
 
 ## Security, Fencing & Integrity Invariants
@@ -42,8 +42,8 @@ python3 scripts/compute_runner.py run --backend local --spec job.json
 # Stop a pooled session and verify teardown
 python3 scripts/compute_runner.py stop --session ql-pool-my-pool-cpu-hm
 
-# Read-only native Warden research-context inspection
-uv run --frozen warden control --request '{"schema_version":1,"operation":"inspect","view":"research-context","hypothesis_id":"HYP-EXAMPLE","limit":10}' --json
+# Read-only native Warden research-context inspection (installed appliance)
+/home/quant/dev/quant-lab-appliance/warden control --request '{"schema_version":1,"operation":"inspect","view":"research-context","hypothesis_id":"HYP-EXAMPLE","limit":10}' --json
 ```
 
 ## Representative Paid-Colab Acceptance Pilot

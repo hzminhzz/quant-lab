@@ -480,3 +480,213 @@ def test_warden_control_inspect_research_context(tmp_path: Path) -> None:
     assert resp["value"]["sealed_access"] is False
     assert len(resp["value"]["tier1_sweeps"]) == 1
     assert resp["value"]["tier1_sweeps"][0]["sweep_id"] == "SWP-test123"
+
+    # Scoped by hypothesis_id with no candidates must NOT leak unrelated sweeps or local receipts
+    co = tmp_path / ".workspace" / "compute_out" / "job1"
+    co.mkdir(parents=True)
+    (co / "job_receipt_abc.json").write_text(
+        json.dumps({"job_id": "j1", "hypothesis_id": "HYP-OTHER", "exit_code": 0}), encoding="utf-8"
+    )
+    resp_scoped = ctrl.handle(
+        {
+            "schema_version": 1,
+            "operation": "inspect",
+            "view": "research-context",
+            "hypothesis_id": "HYP-EMPTY",
+            "limit": 5,
+        }
+    )
+    assert resp_scoped["ok"] is True
+    assert resp_scoped["value"]["tier1_sweeps"] == []
+    assert resp_scoped["value"]["tier1_sweeps_scope"] == "contract_linked"
+    assert resp_scoped["value"]["local_compute_receipts"] == []
+
+
+def test_v3_counterexample_1_alternate_clock_and_non_temporal_refusal(tmp_path: Path) -> None:
+    # 1a. available_at column fenced strictly < cutoff
+    pq_avail = tmp_path / "data" / "avail.parquet"
+    pq_avail.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "available_at": [
+                datetime(2024, 12, 31, 0, 0, tzinfo=UTC),
+                datetime(2025, 1, 2, 0, 0, tzinfo=UTC),
+            ],
+            "val": [1.0, 2.0],
+        }
+    ).write_parquet(pq_avail)
+    spec_avail = cr.JobSpec(
+        job_id="ce1-avail",
+        command=[sys.executable, "-c", "print(1)"],
+        code_paths=[],
+        dataset_slices=[cr.DatasetSliceSpec("avail", pq_avail)],
+        output_dir=str(tmp_path / "out_ce1"),
+        split="train",
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+    slices, meta = cr._resolve_job_context(spec_avail, tmp_path, work_dir=tmp_path / "w1", backend="colab")
+    assert pl.read_parquet(slices[0].source_path).height == 1
+    assert meta["cutoff_source"] == "explicit_train_cutoff_utc"
+
+    # 1b. Non-temporal Parquet refused on Colab under split="train"
+    pq_nontemp = tmp_path / "data" / "nontemp.parquet"
+    pl.DataFrame({"x": [1.0, 2.0]}).write_parquet(pq_nontemp)
+    spec_nt = cr.JobSpec(
+        job_id="ce1-nontemp",
+        command=[sys.executable, "-c", "print(1)"],
+        code_paths=[],
+        dataset_slices=[cr.DatasetSliceSpec("nontemp", pq_nontemp)],
+        output_dir=str(tmp_path / "out_ce1b"),
+        split="train",
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+    with pytest.raises(ValueError, match="UNFENCED_REMOTE_SLICE"):
+        cr._resolve_job_context(spec_nt, tmp_path, work_dir=tmp_path / "w2", backend="colab")
+
+
+def test_v3_counterexample_2_and_3_manifest_closure_and_fail_closed_cache(tmp_path: Path) -> None:
+    pq_path = tmp_path / "data" / "panel.parquet"
+    _write_panel(pq_path)
+    out_dir = tmp_path / "out_ce23"
+    out_dir.mkdir(parents=True)
+
+    # Counterexample 2: receipt without output_manifest.json must fail closed (CORRUPTED_CACHED_RESULT)
+    spec = cr.JobSpec(
+        job_id="ce2",
+        command=[sys.executable, "-c", "print(1)"],
+        code_paths=[],
+        dataset_slices=[cr.DatasetSliceSpec("raw", pq_path)],
+        output_dir=str(out_dir),
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+    (out_dir / "job_receipt_123456789012345678901234.json").write_text(
+        json.dumps({"job_key": "123456789012345678901234" + "0" * 40, "exit_code": 0}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="CORRUPTED_CACHED_RESULT"):
+        cr._try_load_cached_result(spec, out_dir, "123456789012345678901234" + "0" * 40)
+
+    # Counterexample 3: unlisted extra.txt in output dir must fail _verify_output_manifest
+    chk_dir = tmp_path / "chk"
+    chk_dir.mkdir()
+    exp = chk_dir / "expected.txt"
+    exp.write_text("hello", encoding="utf-8")
+    mf = cr._write_output_manifest(chk_dir)
+    assert mf["output_sha256"]
+    (chk_dir / "extra.txt").write_text("unlisted", encoding="utf-8")
+    with pytest.raises(ValueError, match="unlisted_files"):
+        cr._verify_output_manifest(chk_dir, require_present=True, allow_runner_meta=False)
+
+    # LocalRunner emits valid output_manifest.json
+    noop = tmp_path / "noop.py"
+    noop.write_text("print('local')\n", encoding="utf-8")
+    local_out = tmp_path / "local_out"
+    spec_local = cr.JobSpec(
+        job_id="ce3-local",
+        command=[sys.executable, str(noop)],
+        code_paths=["noop.py"],
+        dataset_slices=[cr.DatasetSliceSpec("raw", pq_path)],
+        output_dir=str(local_out),
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+    res_local = cr.LocalRunner(repo_root=tmp_path).run(spec_local)
+    assert res_local.exit_code == 0
+    assert (local_out / cr.OUTPUT_MANIFEST_FILENAME).is_file()
+    cr._verify_output_manifest(local_out, require_present=True, allow_runner_meta=True)
+
+
+def test_v3_counterexample_4_failed_sessions_readback_and_batch_propagation(tmp_path: Path) -> None:
+    pq_path = tmp_path / "data" / "panel.parquet"
+    _write_panel(pq_path)
+    noop = tmp_path / "noop.py"
+    noop.write_text("print('ok')\n", encoding="utf-8")
+
+    # Failed sessions readback after stop rc=0 must return UNCERTAIN (not VERIFIED)
+    def cli_stop_ok_sessions_fail(self, cfg_path, args, *, timeout_s=120, check=True):
+        if args[0] == "stop":
+            return subprocess.CompletedProcess(args, 0, stdout="stopped", stderr="")
+        if args[0] == "sessions":
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="network error")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    runner = cr.ColabRunner(repo_root=tmp_path)
+    with mock.patch.object(cr.ColabRunner, "_run_cli", cli_stop_ok_sessions_fail):
+        assert runner._stop_and_verify(tmp_path / "cfg.json", "sess-1") == "UNCERTAIN"
+
+    # run_batch must raise COLAB_BATCH_TEARDOWN_UNCERTAIN if pool teardown is UNCERTAIN
+    def cli_batch_uncertain_stop(self, cfg_path, args, *, timeout_s=120, check=True):
+        if args[0] == "exec" and "POLL_DONE:" in Path(args[args.index("-f") + 1]).read_text():
+            return subprocess.CompletedProcess(args, 0, stdout="POLL_DONE:0\n", stderr="")
+        if args[0] == "download":
+            _make_valid_out_tar(Path(args[-1]))
+        if args[0] == "stop":
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        if args[0] == "sessions":
+            # First call (pre-pool check) returns empty; final stop-verify returns rc=1
+            if not getattr(cli_batch_uncertain_stop, "seen", False):
+                cli_batch_uncertain_stop.seen = True
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="503")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    spec_b = cr.JobSpec(
+        job_id="ce4-batch",
+        command=[sys.executable, "noop.py"],
+        code_paths=["noop.py"],
+        dataset_slices=[cr.DatasetSliceSpec("raw", pq_path)],
+        output_dir=str(tmp_path / "out_ce4"),
+        session_pool="p4",
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+    with mock.patch.object(cr.ColabRunner, "_run_cli", cli_batch_uncertain_stop):
+        with pytest.raises(RuntimeError, match="COLAB_BATCH_TEARDOWN_UNCERTAIN"):
+            cr.run_batch([spec_b], backend="colab", repo_root=tmp_path, stop_pools=True)
+
+
+def test_v3_counterexample_5_duplicate_tar_member_and_interrupted_guard(tmp_path: Path) -> None:
+    dup_tar = tmp_path / "dup.tar.gz"
+    with tarfile.open(dup_tar, "w:gz") as tf:
+        for content in (b"first", b"second"):
+            ti = tarfile.TarInfo("same.txt")
+            ti.size = len(content)
+            tf.addfile(ti, io.BytesIO(content))
+
+    dest = tmp_path / "extract_dup"
+    dest.mkdir()
+    with pytest.raises(ValueError, match="DUPLICATE_TAR_MEMBER"):
+        cr._safe_extract_tar(dup_tar, dest)
+
+    # Interrupted state blocks blind re-allocation until force_rerun=True
+    pq_path = tmp_path / "data" / "panel.parquet"
+    _write_panel(pq_path)
+    noop = tmp_path / "noop.py"
+    noop.write_text("print('ok')\n", encoding="utf-8")
+    out_int = tmp_path / "out_int"
+    spec_int = cr.JobSpec(
+        job_id="int-guard",
+        command=[sys.executable, "noop.py"],
+        code_paths=["noop.py"],
+        dataset_slices=[cr.DatasetSliceSpec("raw", pq_path)],
+        output_dir=str(out_int),
+        train_cutoff_utc="2025-01-01T00:00:00Z",
+    )
+
+    def cli_fail_dl(self, cfg_path, args, *, timeout_s=120, check=True):
+        if args[0] == "exec" and "POLL_DONE:" in Path(args[args.index("-f") + 1]).read_text():
+            return subprocess.CompletedProcess(args, 0, stdout="POLL_DONE:0\n", stderr="")
+        if args[0] == "download":
+            raise subprocess.CalledProcessError(1, args, stderr="reset")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    with (
+        mock.patch.object(cr.ColabRunner, "_run_cli", cli_fail_dl),
+        mock.patch.object(cr.time, "sleep"),
+    ):
+        with pytest.raises(subprocess.CalledProcessError):
+            cr.ColabRunner(repo_root=tmp_path).run(spec_int)
+
+    # Second run without force_rerun=True must refuse before allocating a VM
+    with mock.patch.object(cr.ColabRunner, "_run_cli") as m_cli:
+        with pytest.raises(ValueError, match="INTERRUPTED_JOB_REQUIRES_RECONCILIATION"):
+            cr.ColabRunner(repo_root=tmp_path).run(spec_int)
+        m_cli.assert_not_called()

@@ -32,11 +32,33 @@ DEFAULT_POOL_TTL_S = 14400
 DEFAULT_POOL_IDLE_TTL_S = 900
 FORBIDDEN_PATH_PARTS = frozenset({"holdout", "private"})
 EXCLUDED_CODE_PARTS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"})
+TEMPORAL_COLUMN_NAMES = frozenset(
+    {
+        "timestamp",
+        "available_at",
+        "published_at",
+        "release_time",
+        "as_of",
+        "event_time",
+        "date",
+        "datetime",
+    }
+)
 MANIFEST_FILENAME = "slice_manifest.json"
 OUTPUT_MANIFEST_FILENAME = "output_manifest.json"
 TIER1_RECEIPT_LOG = "tier1_sweep_receipts.jsonl"
 SWEEP_METRICS_FILENAME = "sweep_metrics.json"
 VALID_SPLITS = frozenset({"train", "exploratory"})
+
+
+def _is_runner_meta_rel(rel: str) -> bool:
+    name = PurePosixPath(rel).name
+    if name in {OUTPUT_MANIFEST_FILENAME, TIER1_RECEIPT_LOG}:
+        return True
+    return (
+        name.startswith(("job_receipt_", "tier1_sweep_receipt_", ".lock-", "_job_state_"))
+        and (name.endswith(".json") or name.startswith(".lock-"))
+    )
 
 
 def _assert_safe_path(path: Path, *, role: str = "slice") -> Path:
@@ -66,6 +88,33 @@ def _canonical_json(obj: Any) -> str:
 def _sanitize_name(name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-")
     return cleaned[:40] or "job"
+
+
+def _source_commit_identity(repo_root: Path) -> str:
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if head.returncode != 0:
+            return "nogit"
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=no"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if status.returncode == 0 and status.stdout.strip():
+            return f"{head.stdout.strip()}:dirty"
+        return head.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return "nogit"
 
 
 @contextmanager
@@ -189,6 +238,8 @@ class JobSpec:
     pool_idle_ttl_s: int = DEFAULT_POOL_IDLE_TTL_S
     upload_chunk_mb: int = DEFAULT_UPLOAD_CHUNK_MB
     detached: bool = True
+    hypothesis_id: str | None = None
+    intent_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if (self.market or "").strip() and (self.contract or "").strip():
@@ -233,6 +284,8 @@ class JobSpec:
             pool_idle_ttl_s=int(data.get("pool_idle_ttl_s", DEFAULT_POOL_IDLE_TTL_S)),
             upload_chunk_mb=int(data.get("upload_chunk_mb", DEFAULT_UPLOAD_CHUNK_MB)),
             detached=bool(data.get("detached", True)),
+            hypothesis_id=str(data["hypothesis_id"]) if data.get("hypothesis_id") is not None else None,
+            intent_sha256=str(data["intent_sha256"]) if data.get("intent_sha256") is not None else None,
         )
 
     @classmethod
@@ -247,36 +300,71 @@ def hw_profile(spec: JobSpec) -> str:
     return "cpu-hm" if spec.high_mem else "cpu-std"
 
 
-def _has_timestamp_column(source_path: Path, glob_pattern: str = "*.parquet") -> bool:
+def _detect_time_columns_for_file(pq_path: Path) -> list[str]:
     import polars as pl
 
+    schema = pl.scan_parquet(pq_path).collect_schema()
+    cols: list[str] = []
+    for name, dtype in schema.items():
+        if name.lower() in TEMPORAL_COLUMN_NAMES or isinstance(dtype, (pl.Datetime, pl.Date)):
+            cols.append(name)
+    return cols
+
+
+def _detect_time_columns(source_path: Path, glob_pattern: str = "*.parquet") -> list[str]:
     resolved = source_path.resolve()
+    found: list[str] = []
+    seen: set[str] = set()
+    candidates: list[Path] = []
     if resolved.is_file():
-        if resolved.suffix.lower() != ".parquet":
-            return False
-        return "timestamp" in pl.scan_parquet(resolved).collect_schema().names()
-    if resolved.is_dir():
-        for pq in sorted(resolved.rglob(glob_pattern)):
-            if pq.is_file() and pq.suffix.lower() == ".parquet":
-                if "timestamp" in pl.scan_parquet(pq).collect_schema().names():
-                    return True
-    return False
+        if resolved.suffix.lower() == ".parquet":
+            candidates = [resolved]
+    elif resolved.is_dir():
+        candidates = [
+            p for p in sorted(resolved.rglob(glob_pattern)) if p.is_file() and p.suffix.lower() == ".parquet"
+        ]
+    for pq in candidates:
+        for col in _detect_time_columns_for_file(pq):
+            if col not in seen:
+                seen.add(col)
+                found.append(col)
+    return found
 
 
-def _fence_train_parquet(source_path: Path, val_start_iso: str, dest_dir: Path) -> Path:
-    """Filter a verified exploratory Parquet strictly below ``val_start`` for Tier-1."""
+def _fence_train_parquet(
+    source_path: Path,
+    val_start_iso: str,
+    dest_dir: Path,
+    *,
+    time_cols: list[str] | None = None,
+) -> Path:
+    """Filter a verified exploratory Parquet strictly below ``val_start`` across all temporal columns."""
     import polars as pl
 
     cutoff = datetime.fromisoformat(val_start_iso)
     cutoff_utc = cutoff.astimezone(UTC) if cutoff.tzinfo is not None else cutoff.replace(tzinfo=UTC)
     lf = pl.scan_parquet(source_path)
-    ts_dtype = lf.collect_schema()["timestamp"]
-    cutoff_lit = (
-        cutoff_utc.replace(tzinfo=None)
-        if getattr(ts_dtype, "time_zone", None) is None
-        else cutoff_utc
-    )
-    filtered = lf.filter(pl.col("timestamp") < cutoff_lit).collect()
+    schema = lf.collect_schema()
+    cols = time_cols if time_cols is not None else _detect_time_columns_for_file(source_path)
+    if not cols:
+        raise ValueError(f"NO_TEMPORAL_COLUMN:{source_path}")
+
+    expr = pl.lit(True)
+    for col in cols:
+        if col not in schema:
+            continue
+        dtype = schema[col]
+        if isinstance(dtype, pl.Date) and not isinstance(dtype, pl.Datetime):
+            expr = expr & (pl.col(col) < cutoff_utc.date())
+        elif isinstance(dtype, pl.Datetime):
+            lit_val = cutoff_utc.replace(tzinfo=None) if getattr(dtype, "time_zone", None) is None else cutoff_utc
+            expr = expr & (pl.col(col) < lit_val)
+        elif dtype == pl.String or dtype == pl.Utf8:
+            expr = expr & (pl.col(col).str.to_datetime(strict=False, time_zone="UTC") < cutoff_utc)
+        else:
+            raise ValueError(f"UNSUPPORTED_TEMPORAL_DTYPE:{source_path}:{col}:{dtype}")
+
+    filtered = lf.filter(expr).collect()
     if filtered.height == 0:
         raise ValueError(f"EMPTY_TRAIN_SLICE:{source_path}:val_start={val_start_iso}")
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -349,6 +437,9 @@ def _resolve_job_context(
             raise ValueError(f"DUPLICATE_DATASET_ID:{snap.contract_id}")
 
     cutoff = (snap.val_start if snap is not None else None) or spec.train_cutoff_utc
+    cutoff_source = "contract_snapshot" if snap is not None else (
+        "explicit_train_cutoff_utc" if spec.train_cutoff_utc else ""
+    )
 
     if backend == "colab":
         if spec.split == "exploratory" and not spec.allow_exploratory_remote:
@@ -365,16 +456,20 @@ def _resolve_job_context(
 
     for s in spec.dataset_slices:
         if spec.split == "train":
-            has_ts = _has_timestamp_column(s.source_path, s.glob_pattern)
-            if has_ts:
+            time_cols = _detect_time_columns(s.source_path, s.glob_pattern)
+            if time_cols:
                 if not cutoff:
                     raise ValueError(
-                        f"UNFENCED_TRAIN_SLICE:{s.dataset_id}: timestamped slice requires selector or train_cutoff_utc"
+                        f"UNFENCED_TRAIN_SLICE:{s.dataset_id}: temporal columns {time_cols} require selector or train_cutoff_utc"
                     )
                 resolved_slices.append(
                     _fence_train_slice(s, cutoff, base_dir / f"fenced_{_sanitize_name(s.dataset_id)}")
                 )
                 continue
+            if backend == "colab":
+                raise ValueError(
+                    f"UNFENCED_REMOTE_SLICE:{s.dataset_id}:no_temporal_column_for_train_fence"
+                )
         resolved_slices.append(s)
 
     if snap is not None:
@@ -403,9 +498,10 @@ def _resolve_job_context(
             ),
             "dataset_sha256": str(snap.data_snapshot_sha256 or _sha256_file(source_path)),
             "cutoff_utc": str(cutoff or ""),
+            "cutoff_source": cutoff_source,
         }
     elif cutoff:
-        meta = {"cutoff_utc": str(cutoff)}
+        meta = {"cutoff_utc": str(cutoff), "cutoff_source": cutoff_source}
 
     return resolved_slices, meta
 
@@ -460,19 +556,26 @@ def _compute_job_key(
     code_sha256: str,
     slice_digests: dict[str, str],
     snapshot_meta: dict[str, str],
+    source_commit: str,
 ) -> str:
     """Deterministic content-addressed execution key computed prior to VM allocation."""
     payload = {
         "job_id": spec.job_id,
+        "hypothesis_id": spec.hypothesis_id or "",
+        "intent_sha256": spec.intent_sha256 or "",
         "backend": backend,
         "hw_profile": hw_profile(spec) if backend == "colab" else "local",
         "contract_id": snapshot_meta.get("contract_id", ""),
         "split": spec.split,
         "cutoff_utc": snapshot_meta.get("cutoff_utc", spec.train_cutoff_utc or ""),
+        "cutoff_source": snapshot_meta.get("cutoff_source", ""),
         "slice_digests": slice_digests,
         "code_sha256": code_sha256,
+        "source_commit": source_commit,
         "command": list(spec.command),
         "pip_packages": list(spec.pip_packages),
+        "n_cells": spec.n_cells,
+        "k_eff_tier1": spec.k_eff_tier1,
     }
     return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
@@ -535,6 +638,21 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
             tmp_path.unlink(missing_ok=True)
             raise
     os.replace(tmp_path, path)
+
+
+def _write_output_manifest(out_dir: Path) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = []
+    for p in sorted(out_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(out_dir).as_posix()
+        if _is_runner_meta_rel(rel):
+            continue
+        entries.append({"rel_path": rel, "sha256": _sha256_file(p), "size_bytes": p.stat().st_size})
+    out_sha = hashlib.sha256(_canonical_json(entries).encode("utf-8")).hexdigest()
+    manifest = {"files": entries, "output_sha256": out_sha}
+    _atomic_write_json(out_dir / OUTPUT_MANIFEST_FILENAME, manifest)
+    return manifest
 
 
 def _emit_tier1_sweep_receipt(
@@ -608,9 +726,12 @@ def _emit_tier1_sweep_receipt(
         "job_id": spec.job_id,
         "job_key": job_key,
         "attempt_id": attempt_id,
+        "hypothesis_id": spec.hypothesis_id,
+        "intent_sha256": spec.intent_sha256,
         "backend": backend,
         "hw_profile": hw_profile(spec) if backend == "colab" else "local",
         "split": spec.split,
+        "cutoff_source": snapshot_meta.get("cutoff_source", ""),
         "selection_group_id": selection_group_id,
         "contract_id": contract_id,
         "n_cells": n_cells,
@@ -719,8 +840,9 @@ def _stage_slices_locally(
 
 
 def _safe_extract_tar(tar_path: Path, dest: Path) -> None:
-    """Safely extract regular files and directories only; reject symlinks, hardlinks, and escapes."""
+    """Safely extract regular files and directories; reject symlinks, duplicates, and escapes."""
     dest_resolved = dest.resolve()
+    seen: set[str] = set()
     with tarfile.open(tar_path, "r:gz") as tf:
         for member in tf.getmembers():
             if not (member.isreg() or member.isdir()):
@@ -728,6 +850,10 @@ def _safe_extract_tar(tar_path: Path, dest: Path) -> None:
             posix = PurePosixPath(member.name)
             if posix.is_absolute() or ".." in posix.parts:
                 raise ValueError(f"UNSAFE_TAR_MEMBER:{member.name}")
+            norm = posix.as_posix()
+            if norm != "." and norm in seen:
+                raise ValueError(f"DUPLICATE_TAR_MEMBER:{member.name}")
+            seen.add(norm)
             target = (dest_resolved / member.name).resolve()
             if target != dest_resolved and not str(target).startswith(str(dest_resolved) + os.sep):
                 raise ValueError(f"UNSAFE_TAR_MEMBER:{member.name}")
@@ -737,17 +863,26 @@ def _safe_extract_tar(tar_path: Path, dest: Path) -> None:
             tf.extractall(dest_resolved)
 
 
-def _verify_output_manifest(root: Path) -> dict[str, Any] | None:
+def _verify_output_manifest(
+    root: Path, *, require_present: bool = True, allow_runner_meta: bool = False
+) -> dict[str, Any] | None:
     mf_path = root / OUTPUT_MANIFEST_FILENAME
     if not mf_path.is_file():
+        if require_present:
+            raise ValueError(f"OUTPUT_MANIFEST_MISSING:{mf_path}")
         return None
     manifest = json.loads(mf_path.read_text(encoding="utf-8"))
     entries = manifest.get("files")
     if not isinstance(entries, list):
         raise TypeError("OUTPUT_DIGEST_MISMATCH:invalid_manifest")
+
+    expected_rels: set[str] = set()
     actual_entries: list[dict[str, Any]] = []
     for entry in entries:
         rel = str(entry["rel_path"])
+        if rel in expected_rels:
+            raise ValueError(f"OUTPUT_DIGEST_MISMATCH:duplicate:{rel}")
+        expected_rels.add(rel)
         target = (root / rel).resolve()
         if not str(target).startswith(str(root.resolve()) + os.sep):
             raise ValueError(f"OUTPUT_DIGEST_MISMATCH:path_escape:{rel}")
@@ -758,6 +893,21 @@ def _verify_output_manifest(root: Path) -> dict[str, Any] | None:
         if dig != entry["sha256"] or sz != entry["size_bytes"]:
             raise ValueError(f"OUTPUT_DIGEST_MISMATCH:corrupted:{rel}")
         actual_entries.append({"rel_path": rel, "sha256": dig, "size_bytes": sz})
+
+    unlisted: list[str] = []
+    for actual_p in sorted(root.rglob("*")):
+        if not actual_p.is_file():
+            continue
+        rel = actual_p.relative_to(root).as_posix()
+        if rel == OUTPUT_MANIFEST_FILENAME:
+            continue
+        if allow_runner_meta and _is_runner_meta_rel(rel):
+            continue
+        if rel not in expected_rels:
+            unlisted.append(rel)
+    if unlisted:
+        raise ValueError(f"OUTPUT_DIGEST_MISMATCH:unlisted_files:{','.join(unlisted)}")
+
     actual_sha = hashlib.sha256(_canonical_json(actual_entries).encode("utf-8")).hexdigest()
     if actual_sha != manifest.get("output_sha256"):
         raise ValueError("OUTPUT_DIGEST_MISMATCH:root_digest")
@@ -775,11 +925,14 @@ def _try_load_cached_result(
     try:
         cached = json.loads(receipt_path.read_text(encoding="utf-8"))
         if cached.get("job_key") != job_key or int(cached.get("exit_code", -1)) != 0:
-            return None
-        if (out_dir / OUTPUT_MANIFEST_FILENAME).is_file():
-            _verify_output_manifest(out_dir)
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+            raise ValueError("receipt_key_or_exit_mismatch")
+        manifest = _verify_output_manifest(out_dir, require_present=True, allow_runner_meta=True)
+        expected_out_sha = cached.get("output_sha256")
+        if expected_out_sha and manifest and manifest.get("output_sha256") != expected_out_sha:
+            raise ValueError("output_sha256_mismatch")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"CORRUPTED_CACHED_RESULT:{job_key}:{exc}") from exc
+
     return RunResult(
         job_id=spec.job_id,
         backend=str(cached.get("backend", "colab")),
@@ -808,22 +961,25 @@ def _try_load_cached_result(
     )
 
 
-def _record_job_receipt(out_dir: Path, result: RunResult) -> None:
+def _record_job_receipt(out_dir: Path, result: RunResult, *, output_sha256: str = "") -> None:
     if not result.job_key:
         return
     receipt_path = out_dir / f"job_receipt_{result.job_key[:24]}.json"
     _atomic_write_json(
         receipt_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "job_id": result.job_id,
             "job_key": result.job_key,
             "attempt_id": result.attempt_id,
+            "hypothesis_id": (result.tier1_sweep_receipt or {}).get("hypothesis_id"),
+            "intent_sha256": (result.tier1_sweep_receipt or {}).get("intent_sha256"),
             "backend": result.backend,
             "hw_profile": result.telemetry.hw_profile,
             "exit_code": result.exit_code,
             "hardware": result.telemetry.hardware,
             "slice_digests": result.slice_digests,
+            "output_sha256": output_sha256,
             "tier1_sweep_receipt": result.tier1_sweep_receipt,
             "teardown_status": result.teardown_status,
             "fallback_reason": result.fallback_reason,
@@ -843,6 +999,7 @@ class LocalRunner:
         out_dir = Path(spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         attempt_id = f"att-{uuid.uuid4().hex[:12]}"
+        source_commit = _source_commit_identity(self.repo_root)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-local-{_sanitize_name(spec.job_id)}-") as tmp:
             resolved_slices, snap_meta = _resolve_job_context(
@@ -861,6 +1018,7 @@ class LocalRunner:
                 code_sha256=code_sha256,
                 slice_digests=slice_digests,
                 snapshot_meta=snap_meta,
+                source_commit=source_commit,
             )
 
             with _file_lock(out_dir / f".lock-{job_key[:16]}"):
@@ -889,6 +1047,7 @@ class LocalRunner:
                     (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""),
                     encoding="utf-8",
                 )
+                out_mf = _write_output_manifest(out_dir)
                 receipt = _emit_tier1_sweep_receipt(
                     spec=spec,
                     backend="local",
@@ -930,7 +1089,7 @@ class LocalRunner:
                     teardown_status="N/A",
                     fallback_reason=fallback_reason,
                 )
-                _record_job_receipt(out_dir, res)
+                _record_job_receipt(out_dir, res, output_sha256=out_mf["output_sha256"])
                 return res
 
 
@@ -1043,6 +1202,7 @@ for remote_path, part_paths, expected_sha, expected_bytes in REASSEMBLY_SPECS:
 
 def _safe_extract(tar_p, dest_p):
     dest_res = dest_p.resolve()
+    seen = set()
     with tarfile.open(tar_p, "r:gz") as tf:
         for m in tf.getmembers():
             if not (m.isreg() or m.isdir()):
@@ -1050,6 +1210,10 @@ def _safe_extract(tar_p, dest_p):
             px = PurePosixPath(m.name)
             if px.is_absolute() or ".." in px.parts:
                 raise SystemExit(f"UNSAFE_TAR_MEMBER:{{m.name}}")
+            norm = px.as_posix()
+            if norm != "." and norm in seen:
+                raise SystemExit(f"DUPLICATE_TAR_MEMBER:{{m.name}}")
+            seen.add(norm)
             tgt = (dest_res / m.name).resolve()
             if tgt != dest_res and not str(tgt).startswith(str(dest_res) + os.sep):
                 raise SystemExit(f"UNSAFE_TAR_MEMBER:{{m.name}}")
@@ -1140,23 +1304,33 @@ env["QUANT_SLICE_DIR"] = str(slices_root)
 env["QUANT_OUTPUT_DIR"] = str(out_root)
 cwd = str(code_root) if any(code_root.iterdir()) else str(job_root)
 
-def _finalize_outputs(rc, t_comp_s):
+def _probe_hw():
     mem_kb = 0
     with open("/proc/meminfo", "r", encoding="utf-8") as mf_f:
         for line in mf_f:
             if line.startswith("MemTotal:"):
                 mem_kb = int(line.split()[1])
                 break
+    hw = {{"cpus": os.cpu_count(), "mem_gib": round(mem_kb / 1024 / 1024, 2)}}
+    try:
+        g = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True, timeout=5)
+        if g.returncode == 0 and g.stdout.strip():
+            hw["gpu"] = g.stdout.strip()
+    except Exception:
+        pass
+    return hw
+
+def _finalize_outputs(rc, t_comp_s):
     status = {{
         "exit_code": int(rc),
         "t_env_s": round(t_env_s, 4),
         "t_compute_s": round(t_comp_s, 4),
-        "hardware": {{"cpus": os.cpu_count(), "mem_gib": round(mem_kb / 1024 / 1024, 2)}},
+        "hardware": _probe_hw(),
     }}
     (out_root / "_runner_status.json").write_text(json.dumps(status), encoding="utf-8")
     out_entries = []
     for p in sorted(out_root.rglob("*")):
-        if p.is_file() and p.name != "output_manifest.json":
+        if p.is_file() and p.name not in ("output_manifest.json", "run.rc"):
             rel = p.relative_to(out_root).as_posix()
             out_entries.append({{"rel_path": rel, "sha256": _sha256(p), "size_bytes": p.stat().st_size}})
     out_sha = hashlib.sha256(json.dumps(out_entries, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -1208,7 +1382,12 @@ if DETACHED:
             "with open('/proc/meminfo', 'r', encoding='utf-8') as mf_f:\\n"
             "    for line in mf_f:\\n"
             "        if line.startswith('MemTotal:'): mem_kb = int(line.split()[1]); break\\n"
-            "status = {{'exit_code': rc, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}}}\\n"
+            "hw = {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}\\n"
+            "try:\\n"
+            "    g = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'], capture_output=True, text=True, timeout=5)\\n"
+            "    if g.returncode == 0 and g.stdout.strip(): hw['gpu'] = g.stdout.strip()\\n"
+            "except Exception: pass\\n"
+            "status = {{'exit_code': rc, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': hw}}\\n"
             "(out_root / '_runner_status.json').write_text(json.dumps(status), encoding='utf-8')\\n"
             "out_entries = []\\n"
             "for p in sorted(out_root.rglob('*')):\\n"
@@ -1255,9 +1434,21 @@ def _parse_session_names(stdout: str) -> set[str]:
 class ColabRunner:
     """Execute a JobSpec on an ephemeral or pooled Google Colab VM via `colab --auth=adc`."""
 
-    def __init__(self, repo_root: Path | None = None, colab_bin: str = DEFAULT_COLAB_BIN) -> None:
+    def __init__(
+        self,
+        repo_root: Path | None = None,
+        colab_bin: str = DEFAULT_COLAB_BIN,
+        coord_dir: Path | None = None,
+    ) -> None:
         self.repo_root = (repo_root or Path.cwd()).resolve()
         self.colab_bin = colab_bin
+        env_coord = os.environ.get("QUANT_LAB_COORD_DIR", "").strip()
+        if coord_dir is not None:
+            self.coord_dir = Path(coord_dir).resolve()
+        elif env_coord:
+            self.coord_dir = Path(env_coord).resolve()
+        else:
+            self.coord_dir = self.repo_root / ".workspace" / "colab_pools"
 
     def _run_cli(
         self, cfg_path: Path, args: list[str], *, timeout_s: int = 120, check: bool = True
@@ -1291,13 +1482,22 @@ class ColabRunner:
                 time.sleep(backoff_s * attempt)
         raise AssertionError("unreachable")
 
-    def _session_exists(self, cfg_path: Path, session: str) -> bool:
-        proc = self._run_cli(cfg_path, ["sessions"], timeout_s=30, check=False)
+    def _check_session_presence(self, cfg_path: Path, session: str) -> bool | None:
+        """Return True if present, False if rc==0 and absent, None if readback failed."""
+        try:
+            proc = self._run_cli(cfg_path, ["sessions"], timeout_s=30, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
         if proc.returncode != 0:
-            return False
+            return None
         return session in _parse_session_names(proc.stdout or "")
 
-    def _remote_cached_digests(self, cfg_path: Path, session: str, job_id: str) -> dict[str, dict[str, str]]:
+    def _session_exists(self, cfg_path: Path, session: str) -> bool:
+        return self._check_session_presence(cfg_path, session) is True
+
+    def _remote_cached_digests(
+        self, cfg_path: Path, session: str, job_id: str
+    ) -> dict[str, dict[str, str]]:
         probe = (
             "import json\nfrom pathlib import Path\n"
             "res = {}\n"
@@ -1332,7 +1532,7 @@ class ColabRunner:
         self,
         cfg_path: Path,
         session: str,
-        safe_job: str,
+        remote_run_id: str,
         *,
         timeout_s: int,
         poll_interval_s: float = 5.0,
@@ -1342,8 +1542,8 @@ class ColabRunner:
         consecutive_failures = 0
         poll_py_content = (
             "from pathlib import Path\n"
-            f"rc_p = Path('/content/jobs/{safe_job}/out/run.rc')\n"
-            f"tar_p = Path('/content/out_{safe_job}.tar.gz')\n"
+            f"rc_p = Path('/content/jobs/{remote_run_id}/out/run.rc')\n"
+            f"tar_p = Path('/content/out_{remote_run_id}.tar.gz')\n"
             "if rc_p.is_file() and tar_p.is_file():\n"
             "    print('POLL_DONE:' + rc_p.read_text().strip())\n"
             "else:\n"
@@ -1351,7 +1551,7 @@ class ColabRunner:
         )
         while True:
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"REMOTE_JOB_TIMED_OUT:{safe_job}")
+                raise TimeoutError(f"REMOTE_JOB_TIMED_OUT:{remote_run_id}")
             with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as pf:
                 pf.write(poll_py_content)
                 poll_path = Path(pf.name)
@@ -1379,26 +1579,28 @@ class ColabRunner:
 
             consecutive_failures += 1
             if consecutive_failures > max_retries:
-                raise RuntimeError(f"REMOTE_POLL_FAILED:{safe_job}:retries={consecutive_failures}")
+                raise RuntimeError(f"REMOTE_POLL_FAILED:{remote_run_id}:retries={consecutive_failures}")
             time.sleep(min(poll_interval_s, max(0.05, deadline - time.monotonic())))
 
     def _stop_and_verify(self, cfg_path: Path, session: str) -> str:
-        stop_proc = self._run_cli(cfg_path, ["stop", "-s", session], timeout_s=60, check=False)
+        try:
+            stop_proc = self._run_cli(cfg_path, ["stop", "-s", session], timeout_s=60, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            return "UNCERTAIN"
         if stop_proc.returncode != 0:
             return "UNCERTAIN"
-        if self._session_exists(cfg_path, session):
-            return "UNCERTAIN"
-        return "VERIFIED"
+        presence = self._check_session_presence(cfg_path, session)
+        return "VERIFIED" if presence is False else "UNCERTAIN"
 
     def stop_session(self, session: str, cfg_path: Path | None = None) -> str:
-        resolved_cfg = cfg_path or (
-            self.repo_root / ".workspace" / "colab_pools" / f"{_sanitize_name(session)}.json"
-        )
-        status = self._stop_and_verify(resolved_cfg, session)
-        meta_path = resolved_cfg.with_suffix(".meta.json")
-        if status == "VERIFIED":
-            meta_path.unlink(missing_ok=True)
-        return status
+        resolved_cfg = cfg_path or (self.coord_dir / f"{_sanitize_name(session)}.json")
+        lock_path = resolved_cfg.with_suffix(".lock")
+        with _file_lock(lock_path):
+            status = self._stop_and_verify(resolved_cfg, session)
+            meta_path = resolved_cfg.with_suffix(".meta.json")
+            if status == "VERIFIED":
+                meta_path.unlink(missing_ok=True)
+            return status
 
     def _build_bundle(
         self,
@@ -1457,7 +1659,9 @@ class ColabRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
         safe_job = _sanitize_name(spec.job_id)
         attempt_id = f"att-{uuid.uuid4().hex[:12]}"
+        remote_run_id = f"{safe_job}_{attempt_id}"
         hw_prof = hw_profile(spec)
+        source_commit = _source_commit_identity(self.repo_root)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-colab-{safe_job}-") as tmp_str:
             tmp = Path(tmp_str)
@@ -1478,6 +1682,7 @@ class ColabRunner:
                 code_sha256=code_sha256,
                 slice_digests=pre_digests,
                 snapshot_meta=snap_meta,
+                source_commit=source_commit,
             )
 
             with _file_lock(out_dir / f".lock-{job_key[:16]}"):
@@ -1485,14 +1690,21 @@ class ColabRunner:
                 if cached_res is not None:
                     return cached_res
 
+                state_path = out_dir / f"_job_state_{job_key[:16]}.json"
+                if not spec.force_rerun and state_path.is_file():
+                    prev_state = json.loads(state_path.read_text(encoding="utf-8"))
+                    if prev_state.get("status") == "INTERRUPTED":
+                        raise ValueError(
+                            f"INTERRUPTED_JOB_REQUIRES_RECONCILIATION:{job_key}:{prev_state.get('attempt_id')}"
+                        )
+
                 if spec.session_pool:
-                    pool_dir = self.repo_root / ".workspace" / "colab_pools"
-                    pool_dir.mkdir(parents=True, exist_ok=True)
+                    self.coord_dir.mkdir(parents=True, exist_ok=True)
                     pool_slug = _sanitize_name(spec.session_pool)
                     session = f"ql-pool-{pool_slug}-{hw_prof}"
-                    cfg_path = pool_dir / f"{session}.json"
-                    meta_path = pool_dir / f"{session}.meta.json"
-                    pool_lock_path = pool_dir / f"{session}.lock"
+                    cfg_path = self.coord_dir / f"{session}.json"
+                    meta_path = self.coord_dir / f"{session}.meta.json"
+                    pool_lock_path = self.coord_dir / f"{session}.lock"
                 else:
                     cfg_path = tmp / "sessions.json"
                     session = f"ql-{safe_job}-{uuid.uuid4().hex[:6]}"
@@ -1519,7 +1731,9 @@ class ColabRunner:
                                 if pmeta.get("hw_profile") != hw_prof:
                                     expired = True
                             if expired:
-                                self._stop_and_verify(cfg_path, session)
+                                evict_status = self._stop_and_verify(cfg_path, session)
+                                if evict_status != "VERIFIED":
+                                    raise RuntimeError(f"COLAB_POOL_EVICTION_UNCERTAIN:{session}")
                             else:
                                 reused = True
 
@@ -1544,9 +1758,15 @@ class ColabRunner:
                             t_startup_s = time.monotonic() - t_start0
                         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
                             if spec.fallback_to_local and not remote_started:
-                                return LocalRunner(self.repo_root).run(
-                                    spec, fallback_reason=f"colab_alloc_failed:{type(exc).__name__}"
-                                )
+                                if isinstance(exc, FileNotFoundError):
+                                    return LocalRunner(self.repo_root).run(
+                                        spec, fallback_reason=f"colab_alloc_failed:{type(exc).__name__}"
+                                    )
+                                clean_stop = self._stop_and_verify(cfg_path, session)
+                                if clean_stop == "VERIFIED":
+                                    return LocalRunner(self.repo_root).run(
+                                        spec, fallback_reason=f"colab_alloc_failed:{type(exc).__name__}"
+                                    )
                             raise
 
                         t_data0 = time.monotonic()
@@ -1561,11 +1781,11 @@ class ColabRunner:
                             if dig not in cached_slices.get(s.dataset_id, {}):
                                 slices_to_pack.append(s)
 
-                        bundle_path = tmp / f"job_{safe_job}.tar.gz"
+                        bundle_path = tmp / f"job_{remote_run_id}.tar.gz"
                         all_manifests, slice_digests = self._build_bundle(
                             effective_spec, slices_to_pack, bundle_path
                         )
-                        remote_bundle = f"/content/job_{safe_job}.tar.gz"
+                        remote_bundle = f"/content/job_{remote_run_id}.tar.gz"
                         upload_pairs, reassembly_specs = _prepare_upload_parts(
                             bundle_path,
                             remote_bundle,
@@ -1581,10 +1801,10 @@ class ColabRunner:
                             )
                         t_data_s = time.monotonic() - t_data0
 
-                        wrapper_path = tmp / f"exec_{safe_job}.py"
+                        wrapper_path = tmp / f"exec_{remote_run_id}.py"
                         wrapper_path.write_text(
                             _build_remote_wrapper_script(
-                                job_id=safe_job,
+                                job_id=remote_run_id,
                                 command=spec.command,
                                 pip_packages=spec.pip_packages,
                                 pool_mode=bool(spec.session_pool),
@@ -1607,7 +1827,7 @@ class ColabRunner:
                             self._poll_remote_job(
                                 cfg_path,
                                 session,
-                                safe_job,
+                                remote_run_id,
                                 timeout_s=spec.timeout_s,
                             )
                         else:
@@ -1626,21 +1846,29 @@ class ColabRunner:
                             )
 
                         t_ret0 = time.monotonic()
-                        out_tar = tmp / f"out_{safe_job}.tar.gz"
+                        out_tar = tmp / f"out_{remote_run_id}.tar.gz"
                         self._run_cli_with_retry(
                             cfg_path,
-                            ["download", "-s", session, f"/content/out_{safe_job}.tar.gz", str(out_tar)],
+                            ["download", "-s", session, f"/content/out_{remote_run_id}.tar.gz", str(out_tar)],
                             timeout_s=180,
                         )
                         staging_dir = out_dir / f".staging-{attempt_id}"
                         staging_dir.mkdir(parents=True, exist_ok=True)
                         try:
                             _safe_extract_tar(out_tar, staging_dir)
-                            _verify_output_manifest(staging_dir)
+                            out_mf = _verify_output_manifest(
+                                staging_dir, require_present=True, allow_runner_meta=False
+                            )
+                            assert out_mf is not None
+                            for old_p in list(out_dir.rglob("*")):
+                                if old_p.is_file():
+                                    rel = old_p.relative_to(out_dir).as_posix()
+                                    if not _is_runner_meta_rel(rel) and not rel.startswith(f".staging-{attempt_id}/"):
+                                        old_p.unlink()
                             for item in staging_dir.rglob("*"):
                                 if item.is_file():
-                                    rel = item.relative_to(staging_dir)
-                                    dest_file = out_dir / rel
+                                    rel_p = item.relative_to(staging_dir)
+                                    dest_file = out_dir / rel_p
                                     dest_file.parent.mkdir(parents=True, exist_ok=True)
                                     os.replace(item, dest_file)
                         finally:
@@ -1655,8 +1883,8 @@ class ColabRunner:
                             clean_py = tmp / "clean.py"
                             clean_py.write_text(
                                 f"import shutil\nfrom pathlib import Path\n"
-                                f"shutil.rmtree('/content/jobs/{safe_job}', ignore_errors=True)\n"
-                                f"Path('/content/out_{safe_job}.tar.gz').unlink(missing_ok=True)\n",
+                                f"shutil.rmtree('/content/jobs/{remote_run_id}', ignore_errors=True)\n"
+                                f"Path('/content/out_{remote_run_id}.tar.gz').unlink(missing_ok=True)\n",
                                 encoding="utf-8",
                             )
                             self._run_cli(
@@ -1664,12 +1892,17 @@ class ColabRunner:
                             )
                             teardown_status = "POOLED_RETAINED"
                 except BaseException as exc:
+                    if not spec.session_pool:
+                        teardown_status = self._stop_and_verify(cfg_path, session)
                     _atomic_write_json(
-                        out_dir / f"_job_state_{job_key[:16]}.json",
+                        state_path,
                         {
                             "job_id": spec.job_id,
                             "job_key": job_key,
                             "attempt_id": attempt_id,
+                            "session": session,
+                            "remote_started": remote_started,
+                            "teardown_status": teardown_status,
                             "status": "INTERRUPTED",
                             "error": f"{type(exc).__name__}:{exc}",
                             "updated_at": time.time(),
@@ -1677,10 +1910,13 @@ class ColabRunner:
                     )
                     raise
                 finally:
-                    if not spec.session_pool:
+                    if not spec.session_pool and teardown_status == "N/A":
                         teardown_status = self._stop_and_verify(cfg_path, session)
                         if teardown_status == "UNCERTAIN" and sys.exc_info()[0] is None:
                             raise RuntimeError(f"COLAB_TEARDOWN_UNCERTAIN:{session}")
+
+                if state_path.is_file():
+                    state_path.unlink(missing_ok=True)
 
                 status_file = out_dir / "_runner_status.json"
                 if status_file.is_file():
@@ -1732,7 +1968,7 @@ class ColabRunner:
                     reused_cached_result=False,
                     teardown_status=teardown_status,
                 )
-                _record_job_receipt(out_dir, res)
+                _record_job_receipt(out_dir, res, output_sha256=out_mf["output_sha256"])
                 return res
 
 
@@ -1757,8 +1993,12 @@ def run_batch(
             results.append(runner.run(sp))
     finally:
         if stop_pools and isinstance(runner, ColabRunner):
+            uncertain_pools: list[str] = []
             for sess in sorted(pools_used):
-                runner.stop_session(sess)
+                if runner.stop_session(sess) != "VERIFIED":
+                    uncertain_pools.append(sess)
+            if uncertain_pools and sys.exc_info()[0] is None:
+                raise RuntimeError(f"COLAB_BATCH_TEARDOWN_UNCERTAIN:{','.join(uncertain_pools)}")
     return results
 
 

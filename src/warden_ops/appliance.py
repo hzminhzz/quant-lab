@@ -516,7 +516,12 @@ class Appliance:
                 if file_sha256(target) != sha256:
                     raise ValueError("timer definition changed while pausing: " + unit)
                 _command(["systemctl", "--user", "link", str(target)])
-                _command(["systemctl", "--user", "reset-failed", unit])
+                try:
+                    _command(["systemctl", "--user", "reset-failed", unit])
+                except subprocess.CalledProcessError:
+                    # The manager still reports "not loaded" until the next reload;
+                    # the re-link above is the recovery, and observed state is the gate.
+                    pass
                 self._append("writer-unit-link-restored", unit,
                              {"definition": str(target), "sha256": sha256, "enabled": False})
                 restored.append(unit)

@@ -473,7 +473,8 @@ def test_tampered_selection_evidence_blocks_activation(installed):
         appliance.transition(release, request_id="tampered-selection")
 
 
-def _linked_timer_systemctl(*, timer, service, definition, link, state, disable_fault=False):
+def _linked_timer_systemctl(*, timer, service, definition, link, state,
+                            disable_fault=False, reset_fault=False):
     calls = []
 
     def systemctl(argv, **kwargs):
@@ -500,9 +501,12 @@ def _linked_timer_systemctl(*, timer, service, definition, link, state, disable_
         if action == "link":
             assert argv[3:] == [str(definition)]
             link.symlink_to(definition)
+            state["active"] = "inactive"  # a reloaded, never-started unit is inactive, not failed.
             return ""
         if action == "reset-failed":
             assert argv[3:] == [timer]
+            if reset_fault:
+                raise subprocess.CalledProcessError(1, argv)
             state["active"] = "inactive"
             return ""
         raise AssertionError(argv)
@@ -510,8 +514,9 @@ def _linked_timer_systemctl(*, timer, service, definition, link, state, disable_
     return systemctl, calls
 
 
-@pytest.mark.parametrize("disable_fault", [False, True])
-def test_pause_preserves_linked_timer_definition_without_enabling_it(installed, monkeypatch, disable_fault):
+@pytest.mark.parametrize("disable_fault,reset_fault", [(False, False), (True, False), (True, True)])
+def test_pause_preserves_linked_timer_definition_without_enabling_it(
+        installed, monkeypatch, disable_fault, reset_fault):
     import warden_ops.appliance as module
 
     appliance, _release, db = installed
@@ -525,7 +530,7 @@ def test_pause_preserves_linked_timer_definition_without_enabling_it(installed, 
 
     systemctl, calls = _linked_timer_systemctl(
         timer=timer, service=service, definition=definition, link=link, state=state,
-        disable_fault=disable_fault)
+        disable_fault=disable_fault, reset_fault=reset_fault)
 
     before = history(db)
     monkeypatch.setattr(module, "_command", systemctl)

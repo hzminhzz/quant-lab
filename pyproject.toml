@@ -44,6 +44,7 @@ packages = ["src/warden", "src/warden_ops", "src/warden_evidence"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-n 4 --dist worksteal"
 
 [tool.ruff]

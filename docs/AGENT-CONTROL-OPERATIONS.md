@@ -48,8 +48,9 @@ the existing receipt; a changed payload under the same ID is refused. A missing
 or old ledger is observed explicitly. New control mutations require an already
 migrated schema 10 ledger and never authorize that migration implicitly.
 
-Without the installed launcher or an explicit runtime observer, runtime identity remains
-unavailable. The launcher supplies its actual appliance observer and retains the caller's
+Without the installed launcher (`/home/quant/dev/quant-lab-appliance/warden`) or an explicit
+runtime observer, runtime identity remains unavailable. The launcher supplies its actual
+appliance observer and retains the caller's checkout identity separately. Scientific authority
 checkout identity separately. Scientific authority remains unverified unless its existing
 owner establishes it. Handoff publishes context without migrating the ledger, hashing
 trial artifacts or presenting an unevaluated eligibility result as a pass.

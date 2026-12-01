@@ -78,7 +78,7 @@ class Observe(StrictModel):
 class Inspect(StrictModel):
     schema_version: Literal[1]
     operation: Literal["inspect"]
-    view: Literal["capabilities", "findings"]
+    view: Literal["capabilities", "findings", "research-context"]
     hypothesis_id: Identifier | None = None
     cursor: str | None = Field(default=None, max_length=512)
     limit: int = Field(default=10, ge=1, le=25)

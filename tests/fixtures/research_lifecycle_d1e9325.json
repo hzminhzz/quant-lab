@@ -1,206 +1,113 @@
 {
-  "source_commit": "d1e9325b553a6895702570a897b9e401786d1853",
-  "native_release": "e3c2000366d8e30515d6b0c9ca9425950b2ad20cd343afaf1818396923cf2261",
+  "blessed_with": {
+    "date": "2026-12-01",
+    "ml4t_backtest": "0.2.2",
+    "ml4t_data": "0.4.0",
+    "ml4t_diagnostic": "0.2.1",
+    "ml4t_engineer": "0.2.2",
+    "ml4t_models": "0.1.5",
+    "numba": "0.68.1",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "polars": "2.2.0",
+    "python": "3.13.5",
+    "reason": "dependency upgrade changed compiled-parquet and engine-artifact digests; no metric value moved beyond last-bit float noise",
+    "source_commit": "8d5eb5d732184af77f345e992f8a41c7a9f59a15"
+  },
   "cases": {
-    "verify": {
-      "audit": null,
+    "backtest": {
+      "audit": {
+        "payload": {
+          "audit_passed": false,
+          "checks": {
+            "1_target_rebalance_alignment": {
+              "blocking_dimensions": [
+                "holding"
+              ],
+              "decision_check_applicable": false,
+              "decision_divergence": false,
+              "declared_alignment": null,
+              "declared_alignment_valid": {
+                "decision": null,
+                "holding": false
+              },
+              "evidence": "recorded",
+              "holding_beyond_label_horizon": false,
+              "holding_cadence_basis": "completed_epochs",
+              "holding_completed_epochs": 6.0,
+              "holding_divergence": true,
+              "holding_horizon_bars": 8.0,
+              "label_horizon_bars": 2.0,
+              "material_divergence": true,
+              "observed_holding_cadence_bars": 1.0,
+              "observed_holding_completed_cadence_bars": 1.0,
+              "observed_rebalance_cadence_bars": 2.3333333333333335,
+              "passed": false,
+              "reason": "observed holding cadence 1.00 bars diverges from declared holding horizon 8 (band 2.00-32.00) without declared alignment"
+            },
+            "2_outlier_sensitivity": {
+              "ex_best_day_net": -0.0006843632661990284,
+              "outlier_basis": "bar_short_window",
+              "passed": false,
+              "top5_gp_share": 1.0,
+              "winsor_sharpe_2p5": -44.82757876440278
+            },
+            "3_point_in_time_causality": {
+              "passed": false
+            },
+            "4_fold_local_fitting": {
+              "basis": "contract_integers",
+              "ml_trial": false,
+              "passed": true,
+              "required_gap_bars": 4.0
+            },
+            "5_cost_and_latency_survival": {
+              "passed": false
+            },
+            "6_selection_bias_accounting": {
+              "correlated_lineage": {
+                "correlated_hypotheses": {},
+                "exceeded": false,
+                "lineage_cap": 6,
+                "merged_lineage_members": [
+                  "HYP-TINY"
+                ],
+                "merged_lineage_used": 1,
+                "threshold": 0.85
+              },
+              "dsr_floor": 0.8,
+              "passed": false,
+              "tier1_k_eff": 0.0,
+              "v2_track": null
+            }
+          },
+          "effective_eligibility": {
+            "attempt_evidence_state": "FINALIZED",
+            "contract_id": "TINY_V1",
+            "data_provenance": "verified_market",
+            "dispositions": [],
+            "eligible": false,
+            "historical_audit_verdict": null,
+            "historical_verdict": "REVISE",
+            "reason": "historical verdict REVISE is not candidate-for-qualification",
+            "run_id": "RUN-HYP-TINY-2b31260ac91f-001"
+          },
+          "historical_checks_passed": false,
+          "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
+          "verdict": "REJECTED"
+        },
+        "returncode": 1
+      },
       "counts": {
-        "attempt_receipts": 0,
-        "candidate_admissions": 0,
-        "candidate_operations": 0,
+        "attempt_receipts": 1,
+        "candidate_admissions": 1,
+        "candidate_operations": 1,
         "screen_receipts": 0,
         "selection_attempts": 0,
-        "spec_causality": 1,
-        "trials": 0
-      },
-      "operation": "verify",
-      "payload": {
-        "cached": true,
-        "causal_evidence_key": "<artifact-bound-proof>",
-        "data_provenance": "verified_market",
-        "market_eligible": true,
-        "prefix_invariance": true,
-        "provenance_reason": "verified market data",
-        "rows": 48,
-        "status": "PASS"
-      },
-      "returncode": 0,
-      "screen": [],
-      "selection": [],
-      "trials": []
-    },
-    "screen": {
-      "operation": "screen",
-      "returncode": 1,
-      "payload": {
-        "data_provenance": "verified_market",
-        "market_eligible": true,
-        "metrics": {
-          "acf_mult": 1.0,
-          "ann_sharpe_daily": -43.31490245752654,
-          "avg_holding_bars": 1.0,
-          "bar_profit_factor": 0.0,
-          "conditional_edge": -0.00014814319822093106,
-          "cost_coverage_ratio": -1.8523018958416346,
-          "eval_basis": "bar_short_window",
-          "ex_best_day_net": -0.0006843632661990284,
-          "ex_best_trade_net": null,
-          "gate_version": "gates_v2",
-          "min_active_days_required": 12.0,
-          "min_trl_years_90": null,
-          "n_active_days": 3.0,
-          "n_closed_trades": 0.0,
-          "n_days": 14.0,
-          "one_way_cost": 0.0002,
-          "pf_basis": "closed_trade",
-          "profit_factor": 0.0,
-          "psr_daily": 0.00015757312168241958,
-          "psr_unadjusted": 0.00015757312168241958,
-          "time_in_market": 0.21428571428571427,
-          "top5_gp_share": 1.0,
-          "trade_edge": -0.0007411256593084295,
-          "val_years": 0.0015981735159817352,
-          "window_underpowered": 1.0,
-          "winsor_sharpe_2p5": -44.11797234014824
-        },
-        "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14",
-        "passed": false,
-        "provenance_reason": "verified market data",
-        "strategy_family": "rules_ts"
-      },
-      "counts": {
-        "trials": 0,
-        "attempt_receipts": 0,
-        "screen_receipts": 1,
-        "selection_attempts": 1,
         "spec_causality": 0,
-        "candidate_admissions": 1,
-        "candidate_operations": 1
+        "trials": 1
       },
-      "screen": [
-        {
-          "screen_key": "74316adfec4b997fb99feedb700e596fbcb4676242ffe4d12e2aaf19042bcc38",
-          "hypothesis_id": "HYP-TINY",
-          "contract_id": "TINY_V1",
-          "strategy_module": "strategies/flat.py",
-          "parameters_json": {},
-          "state": "FINALIZED",
-          "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
-          "data_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
-          "gate_version": "gates_v2",
-          "strategy_code_sha256": "6ac2bd0583552e0ba625c60548d4d9078517552399d69b299a9245e981e41021"
-        }
-      ],
-      "selection": [
-        {
-          "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
-          "attempt_base": "abf3d3cb3dcc35f9",
-          "run_id": "",
-          "hypothesis_id": "HYP-TINY",
-          "contract_id": "TINY_V1",
-          "strategy_family": "rules_ts",
-          "strategy_module": "strategies/flat.py",
-          "kind": "standalone_screen",
-          "stage": "STAGE_1_SIGNAL",
-          "outcome": "REJECT",
-          "config_hash": "",
-          "parameters_json": {},
-          "data_provenance": "verified_market",
-          "returns_observed": 1,
-          "returns_json": [
-            0.0,
-            0.0,
-            0.0,
-            -4.921763546505975e-05,
-            -3.999812557820004e-05,
-            0.0,
-            0.0,
-            -0.00011876879735706058,
-            -3.998699663565475e-05,
-            0.0,
-            0.0,
-            -0.0003964491618406729,
-            -3.9942549322380394e-05,
-            0.0
-          ],
-          "returns_sha256": "00dab6b3edfc201cefbc8f41f2f362f842f8484134f40a809a44efba81c1818d",
-          "diagnostics_json": {
-            "acf_mult": 1.0,
-            "ann_sharpe_daily": -43.31490245752654,
-            "avg_holding_bars": 1.0,
-            "bar_profit_factor": 0.0,
-            "conditional_edge": -0.00014814319822093106,
-            "correlated_lineage": {
-              "correlated_hypotheses": {},
-              "exceeded": false,
-              "lineage_cap": 6,
-              "merged_lineage_members": [
-                "HYP-TINY"
-              ],
-              "merged_lineage_used": 1,
-              "threshold": 0.85
-            },
-            "cost_coverage_ratio": -1.8523018958416346,
-            "dataset": {
-              "admission_reason": "v1 contract: provenance evidence inherited, not re-adjudicated by #106",
-              "admission_state": "legacy_grandfathered",
-              "contract_id": "TINY_V1",
-              "eligible_market": true,
-              "path": "data/exploratory/tiny.parquet",
-              "provenance": "verified_market",
-              "reason": "verified market data",
-              "role": "exploratory",
-              "sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
-              "source": "fixture"
-            },
-            "eval_basis": "bar_short_window",
-            "ex_best_day_net": -0.0006843632661990284,
-            "ex_best_trade_net": null,
-            "gate_version": "gates_v2",
-            "min_active_days_required": 12.0,
-            "min_trl_years_90": null,
-            "n_active_days": 3.0,
-            "n_closed_trades": 0.0,
-            "n_days": 14.0,
-            "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14",
-            "one_way_cost": 0.0002,
-            "pf_basis": "closed_trade",
-            "profit_factor": 0.0,
-            "psr_daily": 0.00015757312168241958,
-            "psr_unadjusted": 0.00015757312168241958,
-            "selection_timestamps_ns": [
-              1735725600000000000,
-              1735729200000000000,
-              1735732800000000000,
-              1735736400000000000,
-              1735740000000000000,
-              1735743600000000000,
-              1735747200000000000,
-              1735750800000000000,
-              1735754400000000000,
-              1735758000000000000,
-              1735761600000000000,
-              1735765200000000000,
-              1735768800000000000,
-              1735772400000000000
-            ],
-            "time_in_market": 0.21428571428571427,
-            "top5_gp_share": 1.0,
-            "trade_edge": -0.0007411256593084295,
-            "val_years": 0.0015981735159817352,
-            "window_underpowered": 1.0,
-            "winsor_sharpe_2p5": -44.11797234014824
-          },
-          "simulation_epoch": "ml4t_backtest_engine_v1",
-          "gate_version": "gates_v2"
-        }
-      ],
-      "trials": [],
-      "audit": null
-    },
-    "backtest": {
       "operation": "backtest",
-      "returncode": 0,
       "payload": {
         "annualized_turnover": 750.6496398966715,
         "breakeven_cost_bps": -3.704603740471663,
@@ -208,7 +115,7 @@
         "contract_id": "TINY_V1",
         "cvar_99_pct": 0.0003603507144578033,
         "data_provenance": "verified_market",
-        "data_snapshot_sha256": "949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6",
+        "data_snapshot_sha256": "662f6328697b108b19aa977ec7696b5c4d02fc6908d061fc9d3d14be47441c1c",
         "deflated_sharpe_prob": 0.00015757312168241958,
         "delay_plus1_sharpe": -28.278654417359213,
         "diagnostics_json": {
@@ -238,36 +145,36 @@
             "threshold": 0.85
           },
           "cost_coverage_ratio": -1.8523018958416346,
-          "dataset": "DatasetResolution(contract_id='TINY_V1', role='exploratory', path='data/exploratory/tiny.parquet', sha256='949eecd485a41030016ddd9fc7b5d1e389a1efe7a3e4ec758982f336e5899ad6', provenance='verified_market', source='fixture', eligible_market=True, reason='verified market data', admission_state='legacy_grandfathered', admission_reason='v1 contract: provenance evidence inherited, not re-adjudicated by #106')",
+          "dataset": "DatasetResolution(contract_id='TINY_V1', role='exploratory', path='data/exploratory/tiny.parquet', sha256='662f6328697b108b19aa977ec7696b5c4d02fc6908d061fc9d3d14be47441c1c', provenance='verified_market', source='fixture', eligible_market=True, reason='verified market data', admission_state='legacy_grandfathered', admission_reason='v1 contract: provenance evidence inherited, not re-adjudicated by #106')",
           "engine_artifacts": {
             "equity": {
               "path": "<fixture>/backtest_results/ml4t_backtest_engine_v1/TINY_V1/RUN-HYP-TINY-2b31260ac91f-001/equity.parquet",
-              "sha256": "ade90ee6cfa7469eb3bd055df02f78a33ab7a6b32ddcec3003887fd222ea9123",
+              "sha256": "94ed0f7c3fabb14d1ad9bec82ee5db4a5729d53536a59767bd56186db04095d9",
               "simulation_epoch": "ml4t_backtest_engine_v1"
             },
             "fills": {
               "path": "<fixture>/backtest_results/ml4t_backtest_engine_v1/TINY_V1/RUN-HYP-TINY-2b31260ac91f-001/fills.parquet",
-              "sha256": "6dc2a37cef70cd5ca15e5152fb8d0522066f55016713d7aa4e4afeacc4873d24",
+              "sha256": "137d81bad440451f0213b4befaa1fbdaa92806326eafd6ece7e5e92d6aedb7a8",
               "simulation_epoch": "ml4t_backtest_engine_v1"
             },
             "funding": {
               "path": "<fixture>/backtest_results/ml4t_backtest_engine_v1/TINY_V1/RUN-HYP-TINY-2b31260ac91f-001/funding.parquet",
-              "sha256": "749d6dd7b762d2435db6f777c797f7a0672ec76eada95a302a251d30e8c6afb8",
+              "sha256": "a51f85342050b4f0cdea1700635ce1048ded0a2f40bea4e35b79318c8c93f524",
               "simulation_epoch": "ml4t_backtest_engine_v1"
             },
             "manifest": {
               "path": "<fixture>/backtest_results/ml4t_backtest_engine_v1/TINY_V1/RUN-HYP-TINY-2b31260ac91f-001/manifest.json",
-              "sha256": "3d0ac6b2953973e05fc6fc051404ee24149d369055b725bf64fcd6ec31f8d620",
+              "sha256": "90397ac27271d47c082e373aa161b7b252648ee4ad7f86401e130b6fe1ffbc99",
               "simulation_epoch": "ml4t_backtest_engine_v1"
             },
             "portfolio_state": {
               "path": "<fixture>/backtest_results/ml4t_backtest_engine_v1/TINY_V1/RUN-HYP-TINY-2b31260ac91f-001/portfolio_state.parquet",
-              "sha256": "a2a829bf9ccce2b36680747b0f7bc6cedef33d040b44fb2a07ed5b3211920d20",
+              "sha256": "d8a0a6b40ab1d7ee4c679dbfe087faf9b7b35d19f224ec9f371fafaffcd6c873",
               "simulation_epoch": "ml4t_backtest_engine_v1"
             },
             "trades": {
               "path": "<fixture>/backtest_results/ml4t_backtest_engine_v1/TINY_V1/RUN-HYP-TINY-2b31260ac91f-001/trades.parquet",
-              "sha256": "4645fadc6027820d13b5d0ffc1348133cbcc0b4e60a0ca814a55312deeacab13",
+              "sha256": "2ea3eac6ce9299b7dbe320f82b3ed7baa5e0a56c5f32ef589cb40919343c0752",
               "simulation_epoch": "ml4t_backtest_engine_v1"
             }
           },
@@ -303,7 +210,7 @@
             "breakeven_cost_bps": -3.704603740471663,
             "closed_trade_count": 6,
             "closed_trade_hit_rate": 0.16666666666666666,
-            "closed_trade_profit_factor": 0.1666655801742632,
+            "closed_trade_profit_factor": 0.16666558017426322,
             "cvar_99_pct": 0.0003603507144578033,
             "gross_sharpe": -31.02388742624128,
             "hit_rate": 0.0,
@@ -361,14 +268,14 @@
           "neighbor_stability": {
             "baseline_net_sharpe": -43.31490204745091,
             "distinct_numeric_neighbors": 0,
+            "eval_basis": "bar_short_window",
             "frac_positive": null,
             "max_sharpe": null,
             "median_sharpe": null,
             "min_sharpe": null,
             "neighbor_tested": false,
             "passed": null,
-            "stability": null,
-            "eval_basis": "bar_short_window"
+            "stability": null
           },
           "neighbor_tested": false,
           "params_model": {
@@ -490,11 +397,11 @@
             "exposure_preserved": true,
             "gate_applied": false,
             "k": 200,
-            "null_mean": -5.570507502447994e-06,
-            "null_q05": -1.7990273116822217e-05,
-            "null_q95": 6.603322159166346e-06,
+            "null_mean": -5.570507502447991e-06,
+            "null_q05": -1.7990273116822214e-05,
+            "null_q95": 6.6033221591663475e-06,
             "null_std": 1.2327038998841593e-05,
-            "observed_statistic": -3.1632586723814096e-05,
+            "observed_statistic": -3.16325867238141e-05,
             "p_value": 1.0,
             "seed": 42,
             "time_in_market": 0.21428571428571427,
@@ -506,7 +413,7 @@
           "top5_gp_share": 1.0,
           "trade_analysis": {
             "avg_duration_days": 0.041666666666666664,
-            "avg_loser": -164.21219007264398,
+            "avg_loser": -164.21219007264395,
             "avg_pnl": -114.03639178541698,
             "avg_winner": 136.84259965071794,
             "duration_quartiles": {
@@ -514,7 +421,7 @@
               "q50": 0.041666666666666664,
               "q75": 0.041666666666666664
             },
-            "gross_loss": -821.0609503632198,
+            "gross_loss": -821.0609503632197,
             "gross_profit": 136.84259965071794,
             "max_pnl": 136.84259965071794,
             "median_duration_days": 0.041666666666666664,
@@ -531,7 +438,7 @@
             },
             "pnl_skewness": 0.09575883323066423,
             "pnl_std": 166.9717690508203,
-            "profit_factor": 0.1666655801742632,
+            "profit_factor": 0.16666558017426322,
             "total_pnl": -684.2183507125019,
             "win_rate": 0.16666666666666666
           },
@@ -588,22 +495,11 @@
         "total_trials_n": 1,
         "verdict": "REVISE"
       },
-      "counts": {
-        "trials": 1,
-        "attempt_receipts": 1,
-        "screen_receipts": 0,
-        "selection_attempts": 0,
-        "spec_causality": 0,
-        "candidate_admissions": 1,
-        "candidate_operations": 1
-      },
+      "returncode": 0,
       "screen": [],
       "selection": [],
       "trials": [
         {
-          "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
-          "verdict": "REVISE",
-          "stage_reached": "STAGE_3_STRESS",
           "returns_json": [
             0.0,
             0.0,
@@ -620,92 +516,211 @@
             -3.9942549322380394e-05,
             0.0
           ],
-          "returns_sha256": "509389b3719f3581997747a86c48bed395df013edf522453ea0df7d29a937627",
-          "trial_number_in_hyp": 1
+          "returns_sha256": "ce0c369839c2d32f29cf88f808d91c2271d17f92e0263effd2b3fe0c561ec33b",
+          "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
+          "stage_reached": "STAGE_3_STRESS",
+          "trial_number_in_hyp": 1,
+          "verdict": "REVISE"
+        }
+      ]
+    },
+    "screen": {
+      "audit": null,
+      "counts": {
+        "attempt_receipts": 0,
+        "candidate_admissions": 1,
+        "candidate_operations": 1,
+        "screen_receipts": 1,
+        "selection_attempts": 1,
+        "spec_causality": 0,
+        "trials": 0
+      },
+      "operation": "screen",
+      "payload": {
+        "data_provenance": "verified_market",
+        "market_eligible": true,
+        "metrics": {
+          "acf_mult": 1.0,
+          "ann_sharpe_daily": -43.31490245752654,
+          "avg_holding_bars": 1.0,
+          "bar_profit_factor": 0.0,
+          "conditional_edge": -0.00014814319822093106,
+          "cost_coverage_ratio": -1.8523018958416346,
+          "eval_basis": "bar_short_window",
+          "ex_best_day_net": -0.0006843632661990284,
+          "ex_best_trade_net": null,
+          "gate_version": "gates_v2",
+          "min_active_days_required": 12.0,
+          "min_trl_years_90": null,
+          "n_active_days": 3.0,
+          "n_closed_trades": 0.0,
+          "n_days": 14.0,
+          "one_way_cost": 0.0002,
+          "pf_basis": "closed_trade",
+          "profit_factor": 0.0,
+          "psr_daily": 0.00015757312168241958,
+          "psr_unadjusted": 0.00015757312168241958,
+          "time_in_market": 0.21428571428571427,
+          "top5_gp_share": 1.0,
+          "trade_edge": -0.0007411256593084295,
+          "val_years": 0.0015981735159817352,
+          "window_underpowered": 1.0,
+          "winsor_sharpe_2p5": -44.11797234014824
+        },
+        "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14",
+        "passed": false,
+        "provenance_reason": "verified market data",
+        "strategy_family": "rules_ts"
+      },
+      "returncode": 1,
+      "screen": [
+        {
+          "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
+          "contract_id": "TINY_V1",
+          "data_sha256": "662f6328697b108b19aa977ec7696b5c4d02fc6908d061fc9d3d14be47441c1c",
+          "gate_version": "gates_v2",
+          "hypothesis_id": "HYP-TINY",
+          "parameters_json": {},
+          "screen_key": "9da688d6aa9e07e4c461f32a1e380c9dc725a366bc8f41b6bc9404aa0b3b8650",
+          "state": "FINALIZED",
+          "strategy_code_sha256": "6ac2bd0583552e0ba625c60548d4d9078517552399d69b299a9245e981e41021",
+          "strategy_module": "strategies/flat.py"
         }
       ],
-      "audit": {
-        "returncode": 1,
-        "payload": {
-          "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
-          "checks": {
-            "1_target_rebalance_alignment": {
-              "passed": false,
-              "label_horizon_bars": 2.0,
-              "evidence": "recorded",
-              "material_divergence": true,
-              "decision_divergence": false,
-              "decision_check_applicable": false,
-              "holding_divergence": true,
-              "holding_cadence_basis": "completed_epochs",
-              "declared_alignment": null,
-              "observed_rebalance_cadence_bars": 2.3333333333333335,
-              "observed_holding_cadence_bars": 1.0,
-              "observed_holding_completed_cadence_bars": 1.0,
-              "holding_completed_epochs": 6.0,
-              "holding_horizon_bars": 8.0,
-              "holding_beyond_label_horizon": false,
-              "declared_alignment_valid": {
-                "decision": null,
-                "holding": false
-              },
-              "blocking_dimensions": [
-                "holding"
+      "selection": [
+        {
+          "attempt_base": "abf3d3cb3dcc35f9",
+          "attempt_id": "ATT-abf3d3cb3dcc35f9-001",
+          "config_hash": "",
+          "contract_id": "TINY_V1",
+          "data_provenance": "verified_market",
+          "diagnostics_json": {
+            "acf_mult": 1.0,
+            "ann_sharpe_daily": -43.31490245752654,
+            "avg_holding_bars": 1.0,
+            "bar_profit_factor": 0.0,
+            "conditional_edge": -0.00014814319822093106,
+            "correlated_lineage": {
+              "correlated_hypotheses": {},
+              "exceeded": false,
+              "lineage_cap": 6,
+              "merged_lineage_members": [
+                "HYP-TINY"
               ],
-              "reason": "observed holding cadence 1.00 bars diverges from declared holding horizon 8 (band 2.00-32.00) without declared alignment"
+              "merged_lineage_used": 1,
+              "threshold": 0.85
             },
-            "2_outlier_sensitivity": {
-              "passed": false,
-              "winsor_sharpe_2p5": -44.82757876440278,
-              "top5_gp_share": 1.0,
-              "ex_best_day_net": -0.0006843632661990284,
-              "outlier_basis": "bar_short_window"
+            "cost_coverage_ratio": -1.8523018958416346,
+            "dataset": {
+              "admission_reason": "v1 contract: provenance evidence inherited, not re-adjudicated by #106",
+              "admission_state": "legacy_grandfathered",
+              "contract_id": "TINY_V1",
+              "eligible_market": true,
+              "path": "data/exploratory/tiny.parquet",
+              "provenance": "verified_market",
+              "reason": "verified market data",
+              "role": "exploratory",
+              "sha256": "662f6328697b108b19aa977ec7696b5c4d02fc6908d061fc9d3d14be47441c1c",
+              "source": "fixture"
             },
-            "3_point_in_time_causality": {
-              "passed": false
-            },
-            "4_fold_local_fitting": {
-              "passed": true,
-              "basis": "contract_integers",
-              "ml_trial": false,
-              "required_gap_bars": 4.0
-            },
-            "5_cost_and_latency_survival": {
-              "passed": false
-            },
-            "6_selection_bias_accounting": {
-              "passed": false,
-              "dsr_floor": 0.8,
-              "v2_track": null,
-              "tier1_k_eff": 0.0,
-              "correlated_lineage": {
-                "correlated_hypotheses": {},
-                "exceeded": false,
-                "lineage_cap": 6,
-                "merged_lineage_members": [
-                  "HYP-TINY"
-                ],
-                "merged_lineage_used": 1,
-                "threshold": 0.85
-              }
-            }
+            "eval_basis": "bar_short_window",
+            "ex_best_day_net": -0.0006843632661990284,
+            "ex_best_trade_net": null,
+            "gate_version": "gates_v2",
+            "min_active_days_required": 12.0,
+            "min_trl_years_90": null,
+            "n_active_days": 3.0,
+            "n_closed_trades": 0.0,
+            "n_days": 14.0,
+            "notes": "SR_d=-43.31, PSR=0.000, CCR=-1.85x, WinSR=-44.12, Top5GP=100.00%, ActDays=3/14",
+            "one_way_cost": 0.0002,
+            "pf_basis": "closed_trade",
+            "profit_factor": 0.0,
+            "psr_daily": 0.00015757312168241958,
+            "psr_unadjusted": 0.00015757312168241958,
+            "selection_timestamps_ns": [
+              1735725600000000000,
+              1735729200000000000,
+              1735732800000000000,
+              1735736400000000000,
+              1735740000000000000,
+              1735743600000000000,
+              1735747200000000000,
+              1735750800000000000,
+              1735754400000000000,
+              1735758000000000000,
+              1735761600000000000,
+              1735765200000000000,
+              1735768800000000000,
+              1735772400000000000
+            ],
+            "time_in_market": 0.21428571428571427,
+            "top5_gp_share": 1.0,
+            "trade_edge": -0.0007411256593084295,
+            "val_years": 0.0015981735159817352,
+            "window_underpowered": 1.0,
+            "winsor_sharpe_2p5": -44.11797234014824
           },
-          "audit_passed": false,
-          "historical_checks_passed": false,
-          "verdict": "REJECTED",
-          "effective_eligibility": {
-            "run_id": "RUN-HYP-TINY-2b31260ac91f-001",
-            "eligible": false,
-            "reason": "historical verdict REVISE is not candidate-for-qualification",
-            "historical_verdict": "REVISE",
-            "historical_audit_verdict": null,
-            "attempt_evidence_state": "FINALIZED",
-            "data_provenance": "verified_market",
-            "contract_id": "TINY_V1",
-            "dispositions": []
-          }
+          "gate_version": "gates_v2",
+          "hypothesis_id": "HYP-TINY",
+          "kind": "standalone_screen",
+          "outcome": "REJECT",
+          "parameters_json": {},
+          "returns_json": [
+            0.0,
+            0.0,
+            0.0,
+            -4.921763546505975e-05,
+            -3.999812557820004e-05,
+            0.0,
+            0.0,
+            -0.00011876879735706058,
+            -3.998699663565475e-05,
+            0.0,
+            0.0,
+            -0.0003964491618406729,
+            -3.9942549322380394e-05,
+            0.0
+          ],
+          "returns_observed": 1,
+          "returns_sha256": "00dab6b3edfc201cefbc8f41f2f362f842f8484134f40a809a44efba81c1818d",
+          "run_id": "",
+          "simulation_epoch": "ml4t_backtest_engine_v1",
+          "stage": "STAGE_1_SIGNAL",
+          "strategy_family": "rules_ts",
+          "strategy_module": "strategies/flat.py"
         }
-      }
+      ],
+      "trials": []
+    },
+    "verify": {
+      "audit": null,
+      "counts": {
+        "attempt_receipts": 0,
+        "candidate_admissions": 0,
+        "candidate_operations": 0,
+        "screen_receipts": 0,
+        "selection_attempts": 0,
+        "spec_causality": 1,
+        "trials": 0
+      },
+      "operation": "verify",
+      "payload": {
+        "cached": true,
+        "causal_evidence_key": "<artifact-bound-proof>",
+        "data_provenance": "verified_market",
+        "market_eligible": true,
+        "prefix_invariance": true,
+        "provenance_reason": "verified market data",
+        "rows": 48,
+        "status": "PASS"
+      },
+      "returncode": 0,
+      "screen": [],
+      "selection": [],
+      "trials": []
     }
-  }
+  },
+  "native_release": "e3c2000366d8e30515d6b0c9ca9425950b2ad20cd343afaf1818396923cf2261",
+  "source_commit": "d1e9325b553a6895702570a897b9e401786d1853"
 }

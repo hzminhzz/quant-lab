@@ -185,9 +185,11 @@ def run_pilot(args: argparse.Namespace) -> dict[str, Any]:
     )
     res_a_local = cr.LocalRunner(repo_root=repo_root).run(spec_a_local)
 
+    colab_py = sys.executable if args.mode == "local-dry-run" else "python3"
+
     spec_a_colab = cr.JobSpec(
         job_id="pilot-a-colab",
-        command=[sys.executable, "pilot_screen.py", "24", "0.01"],
+        command=[colab_py, "pilot_screen.py", "24", "0.01"],
         code_paths=["pilot_screen.py"],
         dataset_slices=[cr.DatasetSliceSpec(dataset_id="pilot_panel", source_path=ds_path)],
         output_dir=str(out_root / "workload_a_colab"),
@@ -195,6 +197,7 @@ def run_pilot(args: argparse.Namespace) -> dict[str, Any]:
         train_cutoff_utc=cutoff_iso,
         gpu=args.gpu,
         high_mem=True,
+        timeout_s=180,
         detached=True,
     )
 
@@ -224,7 +227,7 @@ def run_pilot(args: argparse.Namespace) -> dict[str, Any]:
     batch_specs = [
         cr.JobSpec(
             job_id=f"pilot-b-{i:02d}",
-            command=[sys.executable, "pilot_screen.py", str(12 + 6 * i), "0.01"],
+            command=[colab_py, "pilot_screen.py", str(12 + 6 * i), "0.01"],
             code_paths=["pilot_screen.py"],
             dataset_slices=[cr.DatasetSliceSpec(dataset_id="pilot_panel", source_path=ds_path)],
             output_dir=str(out_root / "workload_b" / f"job_{i:02d}"),
@@ -232,6 +235,7 @@ def run_pilot(args: argparse.Namespace) -> dict[str, Any]:
             train_cutoff_utc=cutoff_iso,
             session_pool="pilot-pool",
             high_mem=True,
+            timeout_s=180,
             detached=True,
         )
         for i in range(8)

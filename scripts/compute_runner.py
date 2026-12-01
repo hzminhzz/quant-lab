@@ -1191,14 +1191,20 @@ if DETACHED:
         f"env['QUANT_SLICE_DIR'] = {{str(slices_root)!r}}\\n"
         f"env['QUANT_OUTPUT_DIR'] = {{str(out_root)!r}}\\n"
         "t0 = time.monotonic()\\n"
+        "rc = 127\\n"
         "with (out_root / 'run.log').open('w', encoding='utf-8') as lf:\\n"
-        "    proc = subprocess.run(COMMAND, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)\\n"
+        "    try:\\n"
+        "        proc = subprocess.run(COMMAND, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)\\n"
+        "        rc = proc.returncode\\n"
+        "    except Exception as exc:\\n"
+        "        lf.write(f'SPAWN_ERROR:{{type(exc).__name__}}:{{exc}}' + chr(10))\\n"
+        "        rc = 127\\n"
         "t_comp = time.monotonic() - t0\\n"
         "mem_kb = 0\\n"
         "with open('/proc/meminfo', 'r', encoding='utf-8') as mf_f:\\n"
         "    for line in mf_f:\\n"
         "        if line.startswith('MemTotal:'): mem_kb = int(line.split()[1]); break\\n"
-        "status = {{'exit_code': proc.returncode, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}}}\\n"
+        "status = {{'exit_code': rc, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}}}\\n"
         "(out_root / '_runner_status.json').write_text(json.dumps(status), encoding='utf-8')\\n"
         "out_entries = []\\n"
         "for p in sorted(out_root.rglob('*')):\\n"
@@ -1208,7 +1214,7 @@ if DETACHED:
         "(out_root / 'output_manifest.json').write_text(json.dumps({{'files': out_entries, 'output_sha256': out_sha}}, indent=2), encoding='utf-8')\\n"
         "with tarfile.open(out_tar, 'w:gz') as tf: tf.add(out_root, arcname='.')\\n"
         "if bundle_tar.exists(): bundle_tar.unlink()\\n"
-        "(out_root / 'run.rc').write_text(str(proc.returncode), encoding='utf-8')\\n",
+        "(out_root / 'run.rc').write_text(str(rc), encoding='utf-8')\\n",
         encoding="utf-8",
     )
     proc = subprocess.Popen(
@@ -1235,8 +1241,9 @@ def _parse_session_names(stdout: str) -> set[str]:
         stripped = line.strip()
         if not stripped or stripped.startswith("[colab]") or stripped.startswith("─"):
             continue
-        first_tok = stripped.split()[0]
-        names.add(first_tok)
+        first_tok = stripped.split()[0].strip("[]")
+        if first_tok and first_tok != "?":
+            names.add(first_tok)
     return names
 
 

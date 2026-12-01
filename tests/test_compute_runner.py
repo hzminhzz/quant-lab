@@ -304,10 +304,13 @@ def test_p1_4_pool_exact_match_hw_isolation_and_pip_pin(tmp_path: Path) -> None:
     with mock.patch.object(
         cr.ColabRunner,
         "_run_cli",
-        return_value=subprocess.CompletedProcess([], 0, stdout="ql-pool-alpha-cpu-hm-2  running\n", stderr=""),
+        return_value=subprocess.CompletedProcess(
+            [], 0, stdout="[ql-pool-alpha-cpu-hm-2] m-hm-abc | Hardware: CPU\n[?] m-hm-xyz | Hardware: CPU\n", stderr=""
+        ),
     ):
         assert runner._session_exists(tmp_path / "cfg.json", "ql-pool-alpha-cpu-hm") is False
         assert runner._session_exists(tmp_path / "cfg.json", "ql-pool-alpha-cpu-hm-2") is True
+        assert runner._session_exists(tmp_path / "cfg.json", "?") is False
 
     # Remote wrapper enforces exact == version pin via importlib.metadata.version
     wrapper = cr._build_remote_wrapper_script(

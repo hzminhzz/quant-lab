@@ -1175,8 +1175,10 @@ class ExperimentRunner:
             if t_total is not None and t_max is not None:
                 outlier_ok = outlier_ok and (float(t_total) - float(t_max) > SRD_FLOOR)
 
-        v2_s3 = diag.get("v2_stage3") if isinstance(diag.get("v2_stage3"), dict) else {}
-        v2_metrics = v2_s3.get("metrics") if isinstance(v2_s3.get("metrics"), dict) else {}
+        raw_s3 = diag.get("v2_stage3")
+        v2_s3 = raw_s3 if isinstance(raw_s3, dict) else {}
+        raw_metrics = v2_s3.get("metrics")
+        v2_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
         v2_track = diag.get("v2_track") or v2_s3.get("track")
         is_sleeve = v2_track in {"TRACK_B_SLEEVE", "sleeve"}
         is_overlay = v2_track == "OVERLAY"
@@ -1398,7 +1400,7 @@ class ExperimentRunner:
             self.resolve_contract(cid)
 
         def refresh() -> dict[str, Any]:
-            return self.registry.spec_status(hyp_id, cid, module, params)
+            return dict(self.registry.spec_status(hyp_id, cid, module, params))
 
         def _terminal_or_review(state: dict[str, Any]) -> dict[str, Any] | None:
             if state["state"] in {"STAGE1_REJECT", "STAGE3_FINAL", "HYPOTHESIS_TERMINAL"}:
@@ -1835,6 +1837,8 @@ class ExperimentRunner:
             output = (simulation.strategy_output() if simulation is not None
                       else _run_strategy_isolated(self.repo_root / module, panel, contract, params))
             if family == "meta_overlay":
+                if parent is None or simulation is None:
+                    raise ValueError("meta-overlay screen requires a parent stream and simulation")
                 declared_delay = int(output.get("signal_delay_bars", 0))
                 if declared_delay > 0:
                     raise DoubleLatencyError(
@@ -2078,6 +2082,10 @@ class ExperimentRunner:
             if family == "cross_sectional_ml":
                 s1, ic_series = _evaluate_cs_ml_stage1(sim1.strategy_output(), contract)
                 mean_ic, ic_hac_t = s1.metrics.get("mean_ic"), s1.metrics.get("ic_hac_tstat")
+                if mean_ic is not None and not isinstance(mean_ic, (int, float)):
+                    raise TypeError("mean_ic must be numeric or missing")
+                if ic_hac_t is not None and not isinstance(ic_hac_t, (int, float)):
+                    raise TypeError("ic_hac_tstat must be numeric or missing")
                 if not s1.passed:
                     return self._record_early_rejection(
                         run_id=run_id, hyp_id=hyp_id, contract_id=contract.contract_id,
@@ -2619,7 +2627,10 @@ class ExperimentRunner:
 
             v2_verdict = str(v2_stage3.get("verdict") or "REVISE")
             v2_track = v2_stage3.get("track")
-            v2_raw_failed = list(v2_stage3.get("failed_gates") or [])
+            raw_failed = v2_stage3.get("failed_gates") or []
+            if not isinstance(raw_failed, list):
+                raise TypeError("failed_gates must be a list")
+            v2_raw_failed = list(raw_failed)
             window_underpowered = v2_verdict == "UNDERPOWERED_PASS"
             diag["window_underpowered"] = window_underpowered
 

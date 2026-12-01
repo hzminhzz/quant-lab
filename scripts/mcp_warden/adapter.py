@@ -192,7 +192,7 @@ def execute_control(payload, root=None):
     control = Control(effective_root)
     try:
         request = REQUEST.validate_python(payload)
-        if request.operation in {"act", "enqueue"}:
+        if request.operation == "act" or request.operation == "enqueue":
             action = request.plan.action
             relative = _path_arg(effective_root, action.kind, action.spec_path)
             _trusted_spec(effective_root, relative)

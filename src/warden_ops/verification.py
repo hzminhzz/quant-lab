@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,7 +22,7 @@ WITNESSES = (
 
 def clean_test_environment(env):
     """Remove inherited selectors and external plugin autoload; pin worker resources."""
-    cleared = sorted(key for key in env if key.startswith("PYTEST_") or key in {
+    cleared = sorted(key for key in env if key.startswith(("PYTEST_", "TY_")) or key in {
         "WARDEN_HUMAN_SIGNING_KEY", "WARDEN_ADMISSION_HMAC_KEY",
         "QUANT_LAB_APPLIANCE_HOME", "QUANT_LAB_CALLER_ROOT", "WARDEN_TEST_FIXTURE_ROOT",
     })
@@ -47,7 +48,7 @@ def environment_preflight(python, source, env):
     code = (
         "import importlib,importlib.metadata as m,json,sys;"
         "from pathlib import Path;"
-        "modules=['warden.cli','warden_ops.appliance','warden_evidence','pytest','xdist','ruff'];"
+        "modules=['warden.cli','warden_ops.appliance','warden_evidence','pytest','xdist','ruff','ty'];"
         "[importlib.import_module(name) for name in modules];"
         "names={d.metadata['Name'].lower() for d in m.distributions()};"
         "source=Path(sys.argv[1])/'src';"
@@ -84,7 +85,7 @@ def environment_preflight(python, source, env):
 
     requirements = [*project["project"].get("dependencies", []),
                     *project.get("dependency-groups", {}).get("dev", [])]
-    required = {"quant-lab", "pytest", "pytest-xdist", "ruff"}
+    required = {"quant-lab", "pytest", "pytest-xdist", "ruff", "ty"}
     for requirement in map(Requirement, requirements):
         if requirement.marker is None or requirement.marker.evaluate():
             required.add(requirement.name.lower())
@@ -133,20 +134,60 @@ def collect_inventory(base, source, env, attempt):
     return nodes
 
 
+TYPECHECK_ROOTS = ("src", "scripts", "tests", "strategies")
+TYPECHECK_VERSION = "ty 1.0.0"
+
+
+def typecheck_source(python: Path, source: Path, env: dict[str, str]) -> dict:
+    """Check every owned Python file and require positive, complete execution evidence."""
+    roots = [source / name for name in TYPECHECK_ROOTS if (source / name).is_dir()]
+    # Positive roots only: do not discover or inspect data/registry/holdout trees.
+    owned = sorted({path.relative_to(source).as_posix()
+                    for root in roots for suffix in ("*.py", "*.pyi")
+                    for path in root.rglob(suffix) if path.is_file()})
+    if not owned:
+        raise ValueError("ty scope is empty")
+    clean, _ = clean_test_environment(env)
+    version = subprocess.run([str(python), "-m", "ty", "--version"], cwd=source, env=clean,
+                             capture_output=True, text=True, check=False, timeout=30)
+    if version.returncode or version.stdout.strip() != TYPECHECK_VERSION:
+        raise ValueError("ty version must match the pinned development dependency")
+    argv = [str(python), "-m", "ty", "check", "--project", str(source),
+            "--python", str(python), "--output-format", "concise", "--color", "never",
+            "--error-on-warning", "--force-exclude", "--no-respect-ignore-files",
+            "--include-scripts", "-v"]
+    for root in (source / "src", source, source / "scripts", source / "scripts/aistudio",
+                 source / "tests"):
+        if root.is_dir():
+            argv.extend(("--extra-search-path", str(root)))
+    proc = subprocess.run([*argv, *map(str, roots)], cwd=source, env=clean,
+                          capture_output=True, text=True, check=False, timeout=120)
+    output = proc.stdout + proc.stderr
+    indexed = re.search(r"INFO Indexed ([1-9][0-9]*) file\(s\)", output)
+    if proc.returncode:
+        raise ValueError("ty check failed: " + output[-12000:])
+    if indexed is None or int(indexed.group(1)) != len(owned):
+        raise ValueError("ty indexed scope differs from the complete owned Python inventory")
+    return {"version": version.stdout.strip(), "checked_files": len(owned),
+            "scope_roots": list(TYPECHECK_ROOTS),
+            "scope_sha256": hashlib.sha256(("\n".join(owned) + "\n").encode()).hexdigest()}
+
+
 def fast_source_checks(python, source, env):
     """Fail before costly tests on syntax/undefined-name or protected inventory faults."""
     from warden_ops.integrity import check_worktree
 
     if not check_worktree(source):
         raise ValueError("protected inventory or AST boundary check failed")
-    paths = [str(source / name) for name in ("src", "scripts", "tests")
+    paths = [str(source / name) for name in TYPECHECK_ROOTS
              if (source / name).is_dir()]
     proc = subprocess.run([str(python), "-m", "ruff", "check",
                            "--select", "E9,F63,F7,F82", *paths], cwd=source, env=env,
                           capture_output=True, text=True, check=False, timeout=60)
     if proc.returncode:
         raise ValueError("fast lint failed: " + (proc.stdout + proc.stderr)[-2000:])
-    return {"protected_inventory_and_ast": True, "fatal_lint": True}
+    return {"protected_inventory_and_ast": True, "fatal_lint": True,
+            "ty": typecheck_source(Path(python), Path(source), env)}
 
 
 def selection_matches(attempt, nodes):

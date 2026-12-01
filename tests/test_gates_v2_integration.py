@@ -464,7 +464,9 @@ def generate_positions(panel_df, contract, **kwargs):
     runner = ExperimentRunner(registry=reg, repo_root=repo, allow_legacy_replay=True)
     report = runner.run_stage1_screen(spec)
 
+    assert isinstance(report.metrics["mean_ic"], (int, float))
     assert report.metrics["mean_ic"] > 0.05
+    assert isinstance(report.metrics["ic_hac_tstat"], (int, float))
     assert report.metrics["ic_hac_tstat"] > 2.0
     assert report.passed is False
 

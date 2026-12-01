@@ -521,6 +521,8 @@ def validate_panel_feed_spec(panel: pl.DataFrame, contract: EvaluationContract) 
         raise ContractValidationError(f"{contract.contract_id}: negative volume in '{resolved.volume_col}'")
 
     if contract.execution_mode == "QUOTE_SIDE":
+        if resolved.bid_col is None or resolved.ask_col is None:
+            raise ContractValidationError(f"{contract.contract_id}: QUOTE_SIDE requires bid and ask")
         for col in (resolved.bid_col, resolved.ask_col):
             if col not in panel.columns:
                 raise ContractValidationError(f"{contract.contract_id}: QUOTE_SIDE requires '{col}'")
@@ -602,7 +604,7 @@ class HypothesisSpec:
 class Stage1Report:
     strategy_family: str
     passed: bool
-    metrics: dict[str, float | None] = field(default_factory=dict)
+    metrics: dict[str, float | str | None] = field(default_factory=dict)
     notes: str = ""
 
     def to_dict(self):

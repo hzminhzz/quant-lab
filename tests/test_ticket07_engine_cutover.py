@@ -203,11 +203,15 @@ def generate_positions(panel_df, contract, **kwargs):
     report = runner.run_stage1_screen(spec_path)
 
     assert report.strategy_family == "rules_ts"
+    assert isinstance(report.metrics["bar_profit_factor"], (int, float))
     assert report.metrics["bar_profit_factor"] < 1.15
+    assert isinstance(report.metrics["profit_factor"], (int, float))
     assert report.metrics["profit_factor"] >= 1.15
     assert report.metrics["pf_basis"] == "closed_trade"
     assert report.metrics["winsor_sharpe_2p5"] is not None
+    assert isinstance(report.metrics["winsor_sharpe_2p5"], (int, float))
     assert report.metrics["winsor_sharpe_2p5"] > 0.0
+    assert isinstance(report.metrics["top5_gp_share"], (int, float))
     assert report.metrics["top5_gp_share"] <= 0.55
     assert report.passed is True
 
@@ -222,7 +226,9 @@ def generate_positions(panel_df, contract, **kwargs):
         holding_horizon_bars=40,
     )
     assert always_in_rep.metrics["pf_basis"] == "holding_horizon"
+    assert isinstance(always_in_rep.metrics["bar_profit_factor"], (int, float))
     assert always_in_rep.metrics["bar_profit_factor"] < 1.15
+    assert isinstance(always_in_rep.metrics["profit_factor"], (int, float))
     assert always_in_rep.metrics["profit_factor"] >= 1.15
     assert always_in_rep.passed is True
 
@@ -269,6 +275,7 @@ def generate_positions(panel_df, contract, **kwargs):
     report = runner.run_stage1_screen(spec_path)
 
     assert report.passed is False
+    assert isinstance(report.metrics["top5_gp_share"], (int, float))
     assert report.metrics["top5_gp_share"] > 0.55
 
     with sqlite3.connect(tmp_path / "t07_falsifier_1b_registry.db") as conn:
@@ -441,7 +448,9 @@ def generate_positions(panel_df, contract, **kwargs):
     assert seen_horizons == [4 + 1]
     assert report.strategy_family == "cross_sectional_ml"
     assert report.passed is True
+    assert isinstance(report.metrics["mean_ic"], (int, float))
     assert report.metrics["mean_ic"] > 0.1
+    assert isinstance(report.metrics["ic_hac_tstat"], (int, float))
     assert report.metrics["ic_hac_tstat"] > 2.0
     assert "ic_hac_p_value" in report.metrics
     assert "effective_lags" in report.metrics

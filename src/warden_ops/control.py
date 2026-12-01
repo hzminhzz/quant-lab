@@ -9,9 +9,9 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
-from warden_ops.control_contracts import Blocker, Result, capabilities, digest, parse_request
+from warden_ops.control_contracts import Blocker, JobStatus, Result, capabilities, digest, parse_request
 from warden_ops.readonly import open_readonly
 
 
@@ -68,6 +68,11 @@ class Control:
 
     def observe(self, request) -> dict:
         blockers = []
+        # Snapshot owners return JSON mappings; keep their heterogeneous shape
+        # across unavailable-ledger fallbacks. Result validates the public JSON.
+        ledger: dict
+        runtime: dict
+        value: dict
         try:
             registry = open_readonly(self.registry_path)
             ledger = registry.read_control_snapshot(
@@ -139,6 +144,7 @@ class Control:
         return result
 
     def _inspect_research_context(self, request) -> dict:
+        ledger_ctx: dict
         registry = open_readonly(self.registry_path)
         if registry is not None:
             try:
@@ -156,7 +162,7 @@ class Control:
             ledger_status = "MISSING"
 
         compute_out = self.caller_root / ".workspace" / "compute_out"
-        local_receipts: list[dict] = []
+        local_receipts: list[JsonValue] = []
         if compute_out.is_dir() and not compute_out.is_symlink():
             for p in sorted(compute_out.rglob("job_receipt_*.json")):
                 if len(local_receipts) >= request.limit:
@@ -183,19 +189,17 @@ class Control:
                 except (OSError, ValueError, TypeError):
                     continue
 
+        value: dict[str, JsonValue] = {
+            "view": "research-context",
+            "hypothesis_id": request.hypothesis_id,
+            "ledger_status": ledger_status,
+            **ledger_ctx,
+            "local_compute_receipts": local_receipts,
+            "scientific_writes": 0,
+            "sealed_access": False,
+        }
         return Result(
-            ok=True,
-            status="OK",
-            observed_at=time.time(),
-            value={
-                "view": "research-context",
-                "hypothesis_id": request.hypothesis_id,
-                "ledger_status": ledger_status,
-                **ledger_ctx,
-                "local_compute_receipts": local_receipts,
-                "scientific_writes": 0,
-                "sealed_access": False,
-            },
+            ok=True, status="OK", observed_at=time.time(), value=value,
         ).model_dump(mode="json")
 
     def handle(self, payload: dict) -> dict:
@@ -245,6 +249,7 @@ class Control:
 
                         value = queue.recover(request.job_id, receipt=lambda: receipt(self, request.job_id))
                     else:
+                        assert isinstance(request, JobStatus)
                         value = queue.status(request.job_id)
                 return Result(ok=True, status="OK", observed_at=time.time(), value=value,
                               next_actions=["job-status", "receipt", "recover-job"]).model_dump(mode="json")

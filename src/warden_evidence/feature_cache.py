@@ -138,9 +138,10 @@ def verified_feature_evidence(pipeline: FeaturePipelineProtocol, bars_df: pl.Dat
              proof.get("causality") is True and proof.get("artifact_path") == str(path.resolve())
              and path.is_file() and _registry_proof(registry, identity, contract.contract_id, path))
     if valid:
+        assert proof is not None
         valid = hashlib.sha256(path.read_bytes()).hexdigest() == proof.get("artifact_sha256")
     return {"verified": bool(valid), "feature_identity": identity,
-            "artifact_sha256": proof.get("artifact_sha256") if valid else "",
+            "artifact_sha256": proof.get("artifact_sha256") if valid and proof is not None else "",
             "reason": "matching contract/source/input/cache+SQLite proof" if valid else
                       "no matching verified feature evidence for this exact strategy/data"}
 

@@ -65,7 +65,9 @@ def test_hac_tstat_and_family_gates() -> None:
         net_returns=swing_net, gross_returns=swing_gross, one_way_cost=0.0006, positions=swing_pos, min_profit_factor=1.15
     )
     assert swing_rep.passed is True
+    assert isinstance(swing_rep.metrics["avg_holding_bars"], (int, float))
     assert swing_rep.metrics["avg_holding_bars"] >= 20.0
+    assert isinstance(swing_rep.metrics["trade_edge"], (int, float))
     assert swing_rep.metrics["trade_edge"] > 1.5 * 0.0006
 
 

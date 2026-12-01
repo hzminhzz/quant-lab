@@ -9,6 +9,7 @@ from warden_ops.control_contracts import capabilities, parse_request
 def test_strict_versioned_requests_and_safe_paths():
     request = parse_request({"schema_version": 1, "operation": "prepare",
                              "action": {"kind": "screen", "spec_path": "experiments/active/a.yaml"}})
+    assert request.operation == "prepare"
     assert request.action.kind == "screen"
     for payload in [
         {"schema_version": 2, "operation": "observe"},

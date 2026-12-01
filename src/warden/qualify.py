@@ -8,6 +8,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from collections.abc import Mapping
 
 import numpy as np
 import yaml
@@ -108,7 +109,8 @@ def _prepare_qualification(run_id, runner, holdout_override_path=None, *, allow_
                 trial_diag = {}
         except (TypeError, ValueError):
             trial_diag = {}
-        v2_s3_diag = trial_diag.get("v2_stage3") if isinstance(trial_diag.get("v2_stage3"), dict) else {}
+        raw_s3 = trial_diag.get("v2_stage3")
+        v2_s3_diag = raw_s3 if isinstance(raw_s3, dict) else {}
         is_track_b_sleeve = (
             verdict == PORTFOLIO_SLEEVE_CANDIDATE
             or trial_diag.get("v2_verdict") == PORTFOLIO_SLEEVE_CANDIDATE
@@ -203,6 +205,8 @@ def _prepare_qualification(run_id, runner, holdout_override_path=None, *, allow_
         if not holdout_override:
             require_dataset_resolution(resolve_dataset(contract, runner.repo_root), intent)
 
+            if approved is None:
+                raise PermissionError("Qualification requires an approved audit")
             checks = json.loads(approved["checks_json"])
             required_checks = {"1_target_rebalance_alignment", "2_outlier_sensitivity",
                                "3_point_in_time_causality", "4_fold_local_fitting",
@@ -351,6 +355,8 @@ def qualify_candidate(
         root = reg.db_path.parent / "returns"
         benchmark = prepared["benchmark"]
         if benchmark is not None:
+            if holdout_res is None:
+                raise ValueError("Frozen holdout comparison requires a resolved dataset identity")
             spec, benchmark_mod, benchmark_protocol, benchmark_sha = benchmark
             comparator = EvaluationKernel().run(
                 benchmark_mod, panel_df, ts, assets, contract, execution_slice, spec.parameters,
@@ -400,8 +406,10 @@ def qualify_candidate(
     val_sr_for_ratio = float(trial.get("net_sharpe", 0.0))
     if is_v2_trial:
         diag = json.loads(trial.get("diagnostics_json") or "{}")
-        v2_s3 = diag.get("v2_stage3") if isinstance(diag.get("v2_stage3"), dict) else {}
-        v2_metrics = v2_s3.get("metrics") if isinstance(v2_s3.get("metrics"), dict) else {}
+        raw_s3 = diag.get("v2_stage3")
+        v2_s3 = raw_s3 if isinstance(raw_s3, dict) else {}
+        raw_metrics = v2_s3.get("metrics")
+        v2_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
         v2_net_daily = (
             v2_metrics.get("net_sharpe_daily")
             if v2_metrics.get("net_sharpe_daily") is not None
@@ -448,6 +456,8 @@ def qualify_candidate(
             "holdout_eval_bars": int(market.eval_bars),
             "holdout_model_refit": tape.model_refit}
     if batch is not None:
+        if holdout_res is None:
+            raise ValueError("Batch qualification requires a resolved dataset identity")
         result.update(batch_id=batch_id, absolute_pass=absolute_pass, comparison=comparison,
                       artifacts=artifacts, holdout_sha256=holdout_res.sha256,
                       scientific_disposition=("QUALIFIED" if numeric_pass else
@@ -528,7 +538,7 @@ def _load_exploratory_daily_returns(trial: dict[str, Any], reg) -> tuple[np.ndar
 
 
 def _align_sleeve_daily_streams(
-    streams_by_run: dict[str, tuple[np.ndarray | None, np.ndarray]],
+    streams_by_run: Mapping[str, tuple[np.ndarray | None, np.ndarray]],
 ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
     run_ids = sorted(streams_by_run)
     has_days = [streams_by_run[rid][0] is not None for rid in run_ids]
@@ -536,10 +546,14 @@ def _align_sleeve_daily_streams(
         # Union of UTC days within the overlapping calendar span [max(start_i), min(end_i)]
         # with 0.0 on closed-market days for non-24/7 venues so 24/7 crypto weekend returns
         # and crashes are never erased when combined with 5d/wk equity/FX sleeves.
-        if any(streams_by_run[rid][0] is None or len(streams_by_run[rid][0]) == 0 for rid in run_ids):
-            raise ValueError("Portfolio sleeve daily timestamp stream is empty.")
-        start_day = max(streams_by_run[rid][0][0] for rid in run_ids)
-        end_day = min(streams_by_run[rid][0][-1] for rid in run_ids)
+        dated: dict[str, np.ndarray] = {}
+        for rid in run_ids:
+            days = streams_by_run[rid][0]
+            if days is None or len(days) == 0:
+                raise ValueError("Portfolio sleeve daily timestamp stream is empty.")
+            dated[rid] = days
+        start_day = max(days[0] for days in dated.values())
+        end_day = min(days[-1] for days in dated.values())
         union_parts = []
         for rid in run_ids:
             d_arr = streams_by_run[rid][0]

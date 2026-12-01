@@ -163,10 +163,13 @@ def utc_ns(values: Iterable[Any] | Any) -> np.ndarray:
     than assumed to be UTC: an assumed clock is exactly the inference this ticket
     forbids.  A non-UTC aware value is converted (that is a fact, not a guess).
     """
-    if hasattr(values, "to_list"):
-        values = values.to_list()
-    elif hasattr(values, "tolist") and not isinstance(values, np.ndarray):
-        values = values.tolist()
+    to_list = getattr(values, "to_list", None)
+    tolist = getattr(values, "tolist", None)
+    if callable(to_list):
+        values = to_list()
+    elif callable(tolist) and not isinstance(values, np.ndarray):
+        values = tolist()
+    values = list(values)
     stamps = np.empty(len(values), dtype=np.int64)
     for position, raw in enumerate(values):
         moment = _as_datetime(raw)

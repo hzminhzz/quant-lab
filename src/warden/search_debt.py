@@ -454,6 +454,7 @@ def detect_correlated_lineage(
         a: np.ndarray | None = None
         b: np.ndarray | None = None
         if use_daily and peer_ns is not None and len(peer_ns) == len(raw_vec):
+            assert cand_days is not None and cand_daily is not None
             if len(np.unique(utc_days(peer_ns))) >= min_overlap:
                 p_days, p_daily = compound_by_utc_day(peer_ns, raw_vec)
                 shared = intersect_sorted(cand_days, p_days)

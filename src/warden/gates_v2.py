@@ -520,6 +520,8 @@ def compute_v2_dsr(
             periods_per_year=bpy,
             correlation_method="effective_rank",
         )
+        if dsr_res.n_trials_effective is None:
+            raise ValueError("effective-rank DSR did not report the effective trial count")
         k_dedup = float(dsr_res.n_trials_effective)
     else:
         k_dedup = 1.0

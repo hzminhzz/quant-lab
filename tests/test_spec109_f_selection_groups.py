@@ -682,11 +682,10 @@ def test_additive_migration_adds_columns_without_rewriting_rows(tmp_path: Path) 
         conn.set_trace_callback(statements.append)
         return conn
 
-    registry_module.sqlite3.connect = traced_connect
-    try:
+    from unittest.mock import patch
+
+    with patch.object(registry_module.sqlite3, "connect", traced_connect):
         ResearchRegistry(db)
-    finally:
-        registry_module.sqlite3.connect = real_connect
     assert not [s for s in statements
                 if s.strip().upper().startswith(("CREATE", "ALTER", "INSERT", "UPDATE", "DELETE"))]
 

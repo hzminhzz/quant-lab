@@ -37,6 +37,8 @@ describe.
 
 from __future__ import annotations
 
+from warden_evidence.dataset_builder.spec import SourceSpec
+
 import io
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -348,7 +350,7 @@ def decide_universe(spec: DatasetSpec, catalog: dict[str, ListingEntry]) -> Cryp
     delisted_retained = tuple(
         symbol
         for symbol in declared
-        if catalog[symbol].delisted_at is not None and catalog[symbol].delisted_at < cutoff
+        if (delisted_at := catalog[symbol].delisted_at) is not None and delisted_at < cutoff
     )
     if delisted_retained and not spec.universe.retain_delisted:
         raise AdapterError(
@@ -569,7 +571,9 @@ class CryptoPerpAdapter:
 
     # -- the build -------------------------------------------------------
 
-    def load(self, spec: DatasetSpec) -> RawBundle:
+    def load(self, spec: DatasetSpec, *, source: SourceSpec | None = None) -> RawBundle:
+        if source is not None:
+            raise TypeError("binance_um_perp does not support a separately declared source")
         crypto = spec.source.crypto
         funding_spec = spec.funding
         if crypto is None:

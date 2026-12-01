@@ -31,6 +31,7 @@ simulated returns, never market bars).
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 import io
 import json
 import re
@@ -275,6 +276,8 @@ def _validation_slice(ts: list[Any], contract: EvaluationContract) -> slice:
 def _assert_exploratory_fence(panel: pl.DataFrame, contract: EvaluationContract) -> None:
     """No exploratory bar may sit at or after ``holdout_start`` (issue #88)."""
     latest = panel["timestamp"].max()
+    if latest is not None and not isinstance(latest, datetime):
+        raise ContractValidationError("exploratory timestamps must be datetime values")
     if latest is not None and latest >= contract.holdout_start:
         raise ContractValidationError(
             f"{contract.contract_id}: exploratory panel reaches {latest} at or past holdout_start "
@@ -391,9 +394,12 @@ class MarketDataGateway:
                 raise ScopeIncident("Holdout artifact digest differs from its signed scope")
             frame = normalise_feed(read_parquet_bytes(payload), contract)
             # Check every readable observation, before selecting the evaluation universe.
+            first, last = frame["timestamp"].min(), frame["timestamp"].max()
+            if not isinstance(first, datetime) or not isinstance(last, datetime):
+                raise ScopeIncident("Holdout artifact requires nonempty datetime bounds")
             if (not set(frame["asset"].unique().to_list()) <= set(scope.symbols)
-                    or frame["timestamp"].min() < scope.start
-                    or frame["timestamp"].max() > scope.end):
+                    or first < scope.start
+                    or last > scope.end):
                 raise ScopeIncident("Holdout artifact exceeds its signed exposure scope; claim remains spent")
             frame, symbols_filtered = select_symbols(frame, symbols, label=res.path)
         else:
@@ -574,7 +580,11 @@ class MarketDataGateway:
             if prefix.height:
                 # Strict vertical concat, exactly like the production prefix: a schema
                 # mismatch is refused, never null-filled.
-                if prefix["timestamp"].max() >= window["timestamp"].min():
+                prefix_end = prefix["timestamp"].max()
+                window_start = window["timestamp"].min()
+                if not isinstance(prefix_end, datetime) or not isinstance(window_start, datetime):
+                    raise ContractValidationError("override prefix and window require datetime bounds")
+                if prefix_end >= window_start:
                     raise ContractValidationError(
                         f"{contract.contract_id}: holdout override prefix reaches the window"
                     )
@@ -666,6 +676,8 @@ class MarketDataGateway:
 
 def _assert_window_bounds(window: pl.DataFrame, contract: EvaluationContract) -> None:
     first, last = window["timestamp"].min(), window["timestamp"].max()
+    if not isinstance(first, datetime) or not isinstance(last, datetime):
+        raise ContractValidationError("holdout window requires nonempty datetime bounds")
     if first < contract.holdout_start or last > contract.holdout_end:
         raise ContractValidationError(
             f"{contract.contract_id}: holdout window {first}..{last} escapes the declared "

@@ -118,10 +118,11 @@ def compute_trade_metrics(
         if closed_recs:
             stats = TradeAnalysis(closed_recs).compute_statistics()
             raw_pf = stats.profit_factor
+            gross_profit = stats.gross_profit
             if raw_pf is not None and math.isfinite(float(raw_pf)):
                 closed_pf = float(raw_pf)
-            elif (stats.gross_profit or 0.0) > 0.0:
-                closed_pf = float(stats.gross_profit) / 1e-12
+            elif gross_profit is not None and gross_profit > 0.0:
+                closed_pf = float(gross_profit) / 1e-12
             else:
                 closed_pf = 0.0
             closed_hit = float(stats.win_rate)

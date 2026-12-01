@@ -18,11 +18,11 @@ import tarfile
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 DEFAULT_COLAB_BIN = os.environ.get("COLAB_BIN", "/home/quant/.local/bin/colab")
 DEFAULT_BACKEND = "colab"
@@ -49,6 +49,13 @@ OUTPUT_MANIFEST_FILENAME = "output_manifest.json"
 TIER1_RECEIPT_LOG = "tier1_sweep_receipts.jsonl"
 SWEEP_METRICS_FILENAME = "sweep_metrics.json"
 VALID_SPLITS = frozenset({"train", "exploratory"})
+
+
+class _RunnerStatus(TypedDict):
+    exit_code: int
+    t_env_s: NotRequired[float]
+    t_compute_s: NotRequired[float]
+    hardware: NotRequired[dict[str, object]]
 
 
 def _is_runner_meta_rel(rel: str) -> bool:
@@ -118,7 +125,7 @@ def _source_commit_identity(repo_root: Path) -> str:
 
 
 @contextmanager
-def _file_lock(lock_path: Path) -> Iterator[None]:
+def _file_lock(lock_path: Path) -> Generator[None, None, None]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -600,6 +607,8 @@ def _effective_rank_from_matrix(matrix_raw: Any) -> float | None:
         periods_per_year=252,
         correlation_method="effective_rank",
     )
+    if res.n_trials_effective is None:
+        raise ValueError("DSR result is missing the effective trial count")
     return float(res.n_trials_effective)
 
 
@@ -1922,7 +1931,7 @@ class ColabRunner:
                 if status_file.is_file():
                     status = json.loads(status_file.read_text(encoding="utf-8"))
                 else:
-                    status = {
+                    status: _RunnerStatus = {
                         "exit_code": exec_proc.returncode,
                         "t_env_s": 0.0,
                         "t_compute_s": 0.0,

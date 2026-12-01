@@ -4,6 +4,43 @@ Notable changes to quant-lab. Commit refs are pushed to origin/main unless noted
 protected files change, the governance manifest (`.warden_manifest.sha256`) is re-signed by the human
 principal — or by an agent under explicit in-session delegation, recorded in an approval trail.
 
+## 2026-12-01
+
+### Dependency refresh (uv lock --upgrade, local)
+
+- `uv.lock` upgraded inside the unchanged `requires-python = ">=3.12,<3.15"` window:
+  polars 2.0.0→2.2.0, numpy 2.4.6→2.5.5, pandas 3.0.6→3.1.2, numba 0.68.0→0.68.1,
+  pydantic 2.14.1→2.14.4, duckdb 2.0.0→2.0.1, arch 8.0.0→9.0.0, pyarrow 26.0.0→26.0.1,
+  ml4t-engineer 0.2.1→0.2.2, ml4t-data 0.3.1→0.4.0, ml4t-backtest 0.2.0→0.2.2.
+  `ml4t-diagnostic` 0.2.1 and `ml4t-models` 0.1.5 did not move.
+- Python 3.15 was deliberately not adopted: 3.15.0 final is unreleased (uv offers only
+  `3.15.0rc2`) and `ml4t-diagnostic` declares `requires-python <3.15`. The stack was proven
+  installable and runnable on 3.15.0rc2 in a probe venv, but the project relocks when
+  3.15.0 final ships.
+- `tests/fixtures/research_lifecycle_d1e9325.json` re-blessed against this environment
+  (`blessed_with` block). Evidence: the `verify` case is byte-identical; `screen` and
+  `backtest` differ only in derived digests (`data_sha256`/`screen_key`/engine-artifact
+  `sha256`) plus last-bit float noise in `timing_skill`; no gate verdict or metric moved.
+  The four last-bit float diffs in `backtest` pre-dated this change — that case was already
+  red against the committed fixture in this environment.
+- Feature-model metadata moved with the library: `FeatureCatalog.by_input_type("close")`
+  reports 72 names at engineer 0.2.2 (116 at 0.2.1); registry total stays 136 and
+  TA-Lib-validated count stays 60. `docs/ML4T-FEATURES.md` records both numbers.
+- Reference docs vendored under `docs/`: `ml4t-engineer/` (10 pages), `ml4t-diagnostic/`
+  (25 pages), `ml4t-models/` (19 pages), `ml4t-backtest/` (33 pages), `ml4t-data/`
+  (65 pages), `ml4t-live/` (16 pages), each with a versioned index, plus the
+  warden-facing `docs/ML4T-FEATURES.md`.
+- Optional library extras are now **declared** in `pyproject.toml`, not left to incidental
+  transitive pulls: `ml4t-engineer[store,stats,ml]` (duckdb, pyarrow, statsmodels, lightgbm,
+  shap) and `ml4t-diagnostic[viz,ml,backtest,dashboard]` (plotly, matplotlib, seaborn,
+  kaleido, pypdf, lightgbm, xgboost, ml4t-backtest, streamlit). Import-verified: shap 0.52.0,
+  plotly 7.2.0, matplotlib 3.11.2, seaborn 0.13.2, pypdf 7.2.0, xgboost 3.4.1,
+  streamlit 1.67.0, plus `ml4t.engineer.store`. No code in `src/` imports these yet; they are
+  declared so a strategy or report can use them without another protected edit.
+- Outstanding: `.warden_manifest.sha256` still needs the principal's re-sign
+  (`uv run warden generate-manifest --human-approve-manifest`); `check-worktree` refuses
+  until then.
+
 ## 2026-11-27
 
 ### Agent control engineering (AC-01–09, source only)

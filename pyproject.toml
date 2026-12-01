@@ -20,8 +20,8 @@ dependencies = [
     "pydantic",
     "ml4t-specs",
     "ml4t-data",
-    "ml4t-engineer",
-    "ml4t-diagnostic",
+    "ml4t-engineer[store,stats,ml]",
+    "ml4t-diagnostic[viz,ml,backtest,dashboard]",
     "ml4t-backtest",
     "ml4t-models",
 ]

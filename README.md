@@ -80,6 +80,7 @@ pinned Warden artifacts and contracts are unchanged.
 | [`docs/AGENT-CONTROL-CUTOVER-20261127.md`](./docs/AGENT-CONTROL-CUTOVER-20261127.md) | One consolidated blocked AC-10 decision; exact subjects and independent authority prerequisites. |
 | [`docs/DATA-REQUIREMENT.md`](./docs/DATA-REQUIREMENT.md) | `warden resolve-data` / `data compile`: decisions, the superset opt-in (`--allow-superset`), and what each answer carries. |
 | [`docs/EXIT-CODES.md`](./docs/EXIT-CODES.md) | The one exit-code vocabulary (`0` success, `1` evidence refused, `2` request refused, `3` not satisfiable, `75` busy) and the documented `data build` exception. |
+| [`docs/ML4T-FEATURES.md`](./docs/ML4T-FEATURES.md) | The `ml4t-engineer` 136-feature registry, its `compute_features` call shape on a compiled panel, and the seams a strategy module puts features in. |
 | [`STAGE3_CAMPAIGN_PROMPT.md`](./STAGE3_CAMPAIGN_PROMPT.md) | Objective brief for direct autonomous execution, early stopping and evidence-based continuation. |
 | [`CHANGELOG.md`](./CHANGELOG.md) | Dated summary of architectural changes and verification runs. |
 | [`docs/archive/README.md`](./docs/archive/README.md) | Historical RFC, bootstrap tickets, compatibility spec, handbook, and audit/approval trails. |

@@ -351,3 +351,28 @@ def test_v7_upgrade_preserves_legacy_repeated_exposures(tiny_repo):
         assert conn.execute("SELECT count(*) FROM holdout_legacy_scopes").fetchone()[0] == 0
         with pytest.raises(sqlite3.IntegrityError, match="Append-only"):
             conn.execute("DELETE FROM holdout_exposures")
+
+
+def test_debt_preserving_reset_keeps_pruned_legacy_identities(tiny_repo):
+    """A carried-forward legacy record outlives the trials it came from; new identities are still drift."""
+    from warden.registry import ResearchRegistry
+
+    f = tiny_repo()
+    record = {"run_id": "RUN-EPOCH1", "lineages": ["HYP-OLD"], "hypotheses": ["HYP-OLD"],
+              "contracts": ["OLD_CONTRACT"]}
+    with sqlite3.connect(f.registry.db_path) as conn:
+        conn.execute("INSERT INTO holdout_claims(lineage_id,run_id,state,claimed_at) VALUES (?,?,?,?)",
+                     ("HYP-OLD", "RUN-EPOCH1", "LEGACY_SPENT", 1.0))
+        conn.execute("INSERT INTO holdout_exposures VALUES (?,?,?,?,?)",
+                     ("legacy:RUN-EPOCH1", "RUN-EPOCH1", "legacy",
+                      json.dumps(record, sort_keys=True), 1.0))
+        conn.commit()
+    ResearchRegistry(f.registry.db_path)
+    with sqlite3.connect(f.registry.db_path) as conn:
+        assert json.loads(conn.execute("SELECT record_json FROM holdout_exposures").fetchone()[0]) == record
+        conn.execute("INSERT INTO qualifications VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     ("QUAL-NEW", "RUN-EPOCH1", f.contract.contract_id, "HYP-NEW", "HYP-NEW",
+                      1.1, 1.0, 0.1, 0.8, "historic-operator", 2.0))
+        conn.commit()
+    with pytest.raises(ValueError, match="Historical exposure identity changed"):
+        ResearchRegistry(f.registry.db_path)

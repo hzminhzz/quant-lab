@@ -262,8 +262,13 @@ def capture_legacy(conn):
         record = {k: sorted(v) if isinstance(v, set) else v for k, v in group.items()}
         old = conn.execute("SELECT record_json FROM holdout_exposures WHERE exposure_id=?", (eid,)).fetchone()
         if old:
-            if json.loads(old[0]) != record:
-                raise ValueError(f"Historical exposure identity changed: {eid}")
+            # A debt-preserving reset prunes the trials/qualifications a legacy
+            # record was derived from, so recomputation can only be a subset.
+            # Only an identity the stored record does not already cover is drift.
+            stored = json.loads(old[0])
+            for field in ("lineages", "hypotheses", "contracts"):
+                if not set(record[field]) <= set(stored.get(field, ())):
+                    raise ValueError(f"Historical exposure identity changed: {eid}")
         else:
             _put_exposure(conn, eid, run, "legacy", record)
 

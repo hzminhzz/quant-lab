@@ -54,6 +54,7 @@ from warden.resolve import (
     generation_leaf_path,
     load_requirement,
     resolve_data_requirement,
+    resolve_auxiliary_generation,
 )
 from warden_evidence.dataset_builder.build import build_dataset
 from warden_evidence.dataset_builder.containment import (
@@ -1221,6 +1222,136 @@ def _guard_plan_frame(plan: _Plan, frame: Any) -> None:
 
 
 
+def read_training_auxiliary(
+    *,
+    repo_root: Path | str,
+    lake_root: Path | str,
+    symbol: str,
+    provider: str,
+    data_kind: str,
+    frequency: str,
+    instrument_semantics: str,
+    start: datetime,
+    end: datetime,
+    parquet_reader: Any,
+    price_type: str | None = None,
+    catalog_identity: str | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Read an exact auxiliary generation inside the authenticated training fence.
+
+    No mutable store, cross-venue substitution, partial raw partition or missing
+    partition period is allowed. This is a read-only diagnostic seam, not an
+    execution-contract approval or a promise of publication-time availability.
+    """
+    import polars as pl
+
+    try:
+        policy = load_venue_policy(Path(repo_root))
+    except VenuePolicyError as exc:
+        raise CompileRefused(f"cannot authenticate auxiliary training fence: {exc}") from exc
+    if (start.utcoffset() is None or end.utcoffset() is None
+            or not policy.train_start <= start < end <= policy.val_start):
+        raise CompileFenceError("auxiliary window lies outside authenticated training bounds")
+    bound = resolve_auxiliary_generation(
+        lake_root, symbol=symbol, provider=provider, data_kind=data_kind,
+        frequency=frequency, instrument_semantics=instrument_semantics, price_type=price_type,
+        window_start=start, window_end=end,
+    )
+    if bound["status"] != "generation_bound":
+        raise CompileRefused(f"{symbol}/{data_kind}: {bound}")
+    if catalog_identity is not None and bound["catalog_identity"] != catalog_identity:
+        raise CompileRefused("catalog changed during auxiliary binding; re-resolve")
+    generation = bound["generation"]
+    periods = []
+    digests = {}
+    for leaf in generation["partitions"]:
+        path = generation_leaf_path(bound["dataset_key"], generation, leaf)
+        values = {}
+        for part in PurePosixPath(leaf["path"]).parts[:-1]:
+            name, sep, value = part.partition("=")
+            if sep and name in {"year", "month", "day"}:
+                if name in values:
+                    raise CompileFenceError(f"ambiguous auxiliary partition: {path}")
+                values[name] = int(value)
+            elif sep and name == "symbol" and value != symbol:
+                raise CompileRefused(f"auxiliary symbol mismatch: {path}")
+        bounds = _partition_bounds(values)
+        if bounds is None:
+            raise CompileFenceError(f"auxiliary partition has no usable bounds: {path}")
+        lo, hi = bounds
+        if start <= lo and hi <= end:
+            periods.append((lo, hi, path))
+            digests[path.as_posix()] = leaf["sha256"]
+    # Check the complete partition plan BEFORE any byte is read. A month that
+    # straddles validation or an uncovered period is never clipped or filled.
+    cursor = start
+    for lo, hi, _ in sorted(periods):
+        if lo != cursor:
+            raise CompileFenceError(f"auxiliary coverage gap or overlap at {cursor.isoformat()}")
+        cursor = hi
+    if cursor != end:
+        raise CompileFenceError(f"auxiliary coverage ends at {cursor.isoformat()}, not {end.isoformat()}")
+    fs = LocalRawFileSystem(Path(lake_root), expected_digests=digests)
+    frames, raw = [], []
+    for lo, hi, path in sorted(periods):
+        payload = fs.read_bytes(path)
+        frame = parquet_reader(payload)
+        timestamp_type = frame.schema.get("timestamp")
+        if not isinstance(timestamp_type, pl.Datetime) or timestamp_type.time_zone != "UTC":
+            raise CompileRefused(f"{path}: auxiliary timestamps must be UTC")
+        column = "symbol" if "symbol" in frame.columns else "asset"
+        if (column not in frame.columns or frame.is_empty() or frame[column].null_count()
+                or frame[column].unique().to_list() != [symbol]
+                or frame["timestamp"].null_count()
+                or frame.filter((pl.col("timestamp") < lo) | (pl.col("timestamp") >= hi)).height):
+            raise CompileRefused(f"{path}: auxiliary row identity or partition fence mismatch")
+        if column == "symbol":
+            if "asset" in frame.columns:
+                raise CompileRefused(f"{path}: ambiguous auxiliary symbol identity")
+            frame = frame.rename({"symbol": "asset"})
+        frames.append(frame)
+        raw.append((path.as_posix(), payload))
+    result = pl.concat(frames, how="vertical").sort("timestamp")
+    if result["timestamp"].is_duplicated().any():
+        raise CompileRefused(f"{symbol}/{data_kind}: duplicate timestamps")
+    merkle, records = merkle_sha256(raw)
+    return result, {"dataset_key": bound["dataset_key"], "generation_identity": generation["generation_identity"],
+                    "catalog_identity": bound["catalog_identity"], "policy_sha256": policy.sha256,
+                    "window_start": start.isoformat(), "window_end": end.isoformat(),
+                    "rows": result.height, "raw_inputs_merkle_sha256": merkle,
+                    "raw_inputs": [record.to_dict() for record in records]}
+
+
+def _diagnose_training_funding(req: DataRequirement, *, root: Path,
+                               lake_root: Path | str | None, parquet_reader: Any) -> None:
+    """Prove the exact source blocker without publishing an OHLCV substitute."""
+    price = req.model_copy(update={"price_basis": "ohlcv"})
+    report = resolve_data_requirement(price, repo_root=root, lake_root=lake_root)
+    policy = _trusted_policy(root, report)
+    start, end = _window(req, policy, training_only=True)
+    lake = report.lake
+    for symbol in req.ordered_symbols:
+        member = lake.get("symbols", {}).get(symbol, {})
+        if not member.get("generation") or not member.get("provider"):
+            raise CompileRefused(f"{symbol}: no exact committed price venue for funding")
+        events, evidence = read_training_auxiliary(
+            repo_root=root, lake_root=lake["root"], symbol=symbol, provider=member["provider"],
+            data_kind="funding_events", frequency="funding", instrument_semantics="perpetual",
+            start=start, end=end, parquet_reader=parquet_reader, catalog_identity=lake["catalog_identity"],
+        )
+        required = {"funding_rate", "funding_interval_hours", "mark_price"}
+        if not required <= set(events.columns):
+            raise CompileRefused(f"{symbol}: missing settlement fields {sorted(required - set(events.columns))}")
+        missing = events["mark_price"].null_count()
+        if missing:
+            raise CompileRefused(f"{symbol}: {missing}/{events.height} exact settlement marks missing; "
+                                 f"generation={evidence['generation_identity']}; "
+                                 f"raw_inputs_merkle_sha256={evidence['raw_inputs_merkle_sha256']}")
+    # The legacy executable funding column encodes rolling rates, not exact
+    # cashflows. A data-source check cannot approve that different contract.
+    raise CompileRefused("exact funding source bound; executable settlement-event contract still requires qualification")
+
+
 def verify_training_requirement(
     requirement: DataRequirement | Mapping[str, Any] | str | Path,
     *,
@@ -1237,9 +1368,17 @@ def verify_training_requirement(
     No sandbox contract, promotable artifact, registry row or validation/holdout
     bytes are produced or read. The scratch Parquet is removed after verification.
     """
-    plan = _prepare_plan(requirement, root=Path(repo_root), lake_root=lake_root,
-                         overrides=overrides, report=report, allow_superset=allow_superset,
-                         training_only=True)
+    req = load_requirement(requirement)
+    try:
+        plan = _prepare_plan(req, root=Path(repo_root), lake_root=lake_root,
+                             overrides=overrides, report=report, allow_superset=allow_superset,
+                             training_only=True)
+    except CompileGap as exc:
+        if (req.asset_class == "crypto_perps" and req.price_basis == "ohlcv_funding"
+                and not req.all_in_family and exc.report.reason == "incompatible_price_basis"):
+            _diagnose_training_funding(req, root=Path(repo_root), lake_root=lake_root,
+                                       parquet_reader=parquet_reader)
+        raise
     evidence = {
         "verification_only": True,
         "qualification_eligible": False,

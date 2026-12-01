@@ -540,12 +540,18 @@ def _observe_generation(root: Path, entry: Mapping[str, Any]) -> tuple[dict[str,
 def resolve_auxiliary_generation(
     root: Path | str, *, symbol: str, data_kind: str, provider: str,
     frequency: str, instrument_semantics: str, price_type: str | None = None,
+    window_start: datetime | None = None, window_end: datetime | None = None,
 ) -> dict[str, Any]:
     """Bind one explicit auxiliary series to committed producer evidence.
 
     Aggregate or secondary entries are diagnostics only. No dataset-key
     guessing, implicit substitution or price-byte access takes place here.
     """
+    if (window_start is None) != (window_end is None):
+        raise ValueError("auxiliary coverage requires both window bounds")
+    if window_start is not None and (window_start.utcoffset() is None
+            or window_end.utcoffset() is None or window_start >= window_end):
+        raise ValueError("auxiliary coverage requires an ordered timezone-aware window")
     base = Path(root).resolve()
     assert_never_holdout(str(base), role="auxiliary lake root")
     catalog_path = (base / CATALOG_REL).resolve()
@@ -553,12 +559,16 @@ def resolve_auxiliary_generation(
     if not catalog_path.is_relative_to(base):
         raise ValueError("auxiliary catalog escapes lake root")
     catalog = _read_json(catalog_path)
-    if catalog.get("schema_version") != _LAKE_V2_SCHEMA or catalog.get("catalog_identity") != _canonical_sha256(
-            {key: value for key, value in catalog.items() if key != "catalog_identity"}):
+    if (not isinstance(catalog, dict) or not isinstance(catalog.get("entries"), list)
+            or catalog.get("schema_version") != _LAKE_V2_SCHEMA
+            or catalog.get("catalog_identity") != _canonical_sha256(
+                {key: value for key, value in catalog.items() if key != "catalog_identity"})):
         raise ValueError("auxiliary catalog identity mismatch")
     candidates = []
     rejected = []
     for entry in catalog["entries"]:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid auxiliary catalog entry")
         if entry.get("data_kind") != data_kind or entry.get("symbol") not in (symbol, None):
             continue
         key = entry.get("dataset_key")
@@ -571,6 +581,11 @@ def resolve_auxiliary_generation(
             continue
         try:
             generation, _, _ = _observe_generation(base, entry)
+            intervals = generation.get("eligible_intervals")
+            if window_start is not None and intervals is not None and not any(
+                    datetime.fromisoformat(lo) <= window_start and window_end <= datetime.fromisoformat(hi)
+                    for lo, hi in intervals):
+                raise ValueError("requested window lacks exact producer interval acceptance")
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             rejected.append({"dataset_key": key, "reason": str(exc)})
             continue
@@ -1086,10 +1101,18 @@ def resolve_data_requirement(
     if (req.asset_class == "crypto_perps" and req.price_basis == "ohlcv_funding"
             and not req.all_in_family and lake.available and lake.root):
         lake_payload["funding_generations"] = {}
+        # Diagnose auxiliary availability on the same venue as the selected price
+        # member, without declaring a plain OHLCV contract an executable substitute.
+        price_lake = _load_lake(req.model_copy(update={"price_basis": "ohlcv"}), root, lake_root)
         for symbol in req.ordered_symbols:
             try:
+                price = price_lake.symbols.get(symbol)
+                if price is None or price.provider is None or price.generation is None:
+                    raise ValueError("no committed exact price venue for funding")
                 observed = resolve_auxiliary_generation(lake.root, symbol=symbol, data_kind="funding_events",
-                                                        provider="binance", frequency="funding", instrument_semantics="perpetual")
+                                                        provider=price.provider, frequency="funding", instrument_semantics="perpetual")
+                if observed.get("status") == "generation_bound" and observed["catalog_identity"] != price_lake.catalog_identity:
+                    raise ValueError("catalog changed during funding resolution")
                 if observed.get("status") == "generation_bound":
                     generation = observed.pop("generation")
                     observed["generation_identity"] = generation["generation_identity"]

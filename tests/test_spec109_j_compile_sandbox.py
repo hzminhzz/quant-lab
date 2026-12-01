@@ -42,6 +42,7 @@ from warden.compile import (
     CompileWriteOnce,
     compile_data_requirement,
     verify_training_requirement,
+    read_training_auxiliary,
 )
 
 START = datetime(2021, 1, 1, tzinfo=UTC)
@@ -796,6 +797,74 @@ def test_training_verification_reads_only_whole_train_partitions(workspace, monk
     assert proof["train_cutoff"] == "2021-01-02T00:00:00+00:00"
     assert _tree(repo) == before
     assert all("day=01" in item["path"] for item in proof["receipt"]["manifest"]["raw_inputs"])
+
+
+def test_training_auxiliary_checks_venue_interval_and_fence_before_bytes(tmp_path, monkeypatch):
+    from warden.market_data import read_parquet_bytes
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lake = _lake(tmp_path / "lake", symbols=("BTCUSDT",), asset_class="crypto_perps")
+    catalog_path = lake / ".catalog/research-dataset-catalog.json"
+    catalog = json.loads(catalog_path.read_text())
+    entry = catalog["entries"][0]
+    entry.update(data_kind="mark_price", price_type="mark", provider="binance",
+                 eligible_intervals=[[START.isoformat(), (START + timedelta(days=3)).isoformat()]])
+    catalog_path.write_text(json.dumps(catalog))
+    commit_fixture(lake)
+    _policy(repo, monkeypatch)
+    calls = []
+    def reader(payload):
+        calls.append(len(payload))
+        return read_parquet_bytes(payload)
+    args = dict(repo_root=repo, lake_root=lake, symbol="BTCUSDT", provider="binance",
+                data_kind="mark_price", frequency="minute", instrument_semantics="perpetual",
+                price_type="mark", start=START, end=START + timedelta(days=1), parquet_reader=reader)
+    frame, evidence = read_training_auxiliary(**args)
+    assert frame.height == 1440 and len(calls) == 1
+    assert "day=01" in evidence["raw_inputs"][0]["path"]
+    for change, error in [
+        ({"price_type": "index"}, CompileRefused),
+        ({"provider": "hyperliquid"}, CompileRefused),
+        ({"end": START + timedelta(days=2)}, CompileFenceError),
+        ({"start": START + timedelta(hours=1)}, CompileFenceError),
+    ]:
+        with pytest.raises(error):
+            read_training_auxiliary(**{**args, **change})
+    assert len(calls) == 1
+
+
+def test_training_funding_refuses_real_source_shape_without_marks(tmp_path, monkeypatch):
+    from warden.market_data import read_parquet_bytes
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lake = _lake(tmp_path / "lake", symbols=("BTCUSDT",), asset_class="crypto_perps")
+    key = "crypto_futures_funding_BTCUSDT_PERP"
+    path = lake / key / "year=2021/month=01/day=01/data.parquet"
+    path.parent.mkdir(parents=True)
+    pl.DataFrame({"timestamp": [START, START + timedelta(hours=8)],
+                  "symbol": ["BTCUSDT", "BTCUSDT"], "funding_rate": [0.001, -0.001],
+                  "funding_interval_hours": [8, 8], "mark_price": [None, None]},
+                 schema_overrides={"mark_price": pl.Float64}).write_parquet(path)
+    (lake / ".metadata" / f"{key}.json").write_text(json.dumps({
+        "first_timestamp": START.isoformat(), "last_timestamp": (START + timedelta(hours=8)).isoformat(),
+        "partitions": ["year=2021/month=01/day=01"],
+    }))
+    catalog_path = lake / ".catalog/research-dataset-catalog.json"
+    catalog = json.loads(catalog_path.read_text())
+    catalog["entries"][0]["provider"] = "binance"
+    catalog["entries"].append(dict(dataset_key=key, asset_class="crypto_funding", symbol="BTCUSDT",
+                                   provider="binance", frequency="funding", data_kind="funding_events",
+                                   instrument_semantics="perpetual"))
+    catalog_path.write_text(json.dumps(catalog))
+    commit_fixture(lake)
+    _policy(repo, monkeypatch)
+    req = _requirement(asset_class="crypto_perps", symbols=["BTCUSDT"], price_basis="ohlcv_funding",
+                       instrument_semantics="perpetual")
+    before = _tree(repo)
+    with pytest.raises(CompileRefused, match="2/2 exact settlement marks missing"):
+        verify_training_requirement(req, repo_root=repo, lake_root=lake, parquet_reader=read_parquet_bytes)
+    assert _tree(repo) == before
 
 
 def test_the_next_bucket_never_leaks_into_a_bar(tmp_path, monkeypatch) -> None:

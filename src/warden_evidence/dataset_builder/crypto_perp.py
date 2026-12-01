@@ -413,6 +413,37 @@ def snap_settlement_hours(
     return snapped, worst / 1_000_000.0
 
 
+def closed_minute_basis(mark: pl.DataFrame, index: pl.DataFrame) -> pl.DataFrame:
+    """Basis from matching, closed mark/index minutes; never a settlement mark.
+
+    The resulting clock is a lower bound on availability, not evidence of the
+    historical publication latency of an archive. Decision-time joins must
+    respect it; an open-labelled bar's close is not available at its open.
+    """
+    parts = []
+    for kind, frame in (("mark", mark), ("index", index)):
+        if frame.is_empty() or not {"asset", "timestamp", "close"} <= set(frame.columns):
+            raise AdapterError(f"missing {kind} close observations")
+        timestamp_type = frame.schema["timestamp"]
+        if not isinstance(timestamp_type, pl.Datetime) or timestamp_type.time_zone != "UTC":
+            raise AdapterError(f"{kind} timestamps must be UTC")
+        if frame.select(pl.any_horizontal(
+            pl.col("asset").is_null(), pl.col("timestamp").is_null(),
+            pl.col("close").is_null(), ~pl.col("close").is_finite(), pl.col("close") <= 0,
+            pl.col("timestamp").dt.epoch("ns") % 60_000_000_000 != 0,
+        ).any()).item() or frame.select(pl.struct("asset", "timestamp").is_duplicated().any()).item():
+            raise AdapterError(f"{kind} close grid, identity or values invalid")
+        parts.append(frame.select("asset", pl.col("timestamp").cast(pl.Datetime("us", "UTC")),
+                                  pl.col("close").alias(f"{kind}_close")))
+    result = parts[0].join(parts[1], on=["asset", "timestamp"], how="inner", validate="1:1")
+    if result.height != parts[0].height or result.height != parts[1].height:
+        raise AdapterError("mark/index minute grids differ")
+    return result.with_columns(
+        (pl.col("mark_close") / pl.col("index_close") - 1).alias("basis"),
+        (pl.col("timestamp") + timedelta(minutes=1)).alias("available_not_before"),
+    ).sort("asset", "timestamp")
+
+
 def exact_funding_cashflows(settlements: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
     """Native Engine events from exchange settlement marks, not rolling features.
 
@@ -452,6 +483,8 @@ def exact_funding_cashflows(settlements: pl.DataFrame, bars: pl.DataFrame) -> pl
     ).height:
         raise AdapterError("exchange settlement events do not align with exact feed timestamps")
     events = events.with_columns(pl.col("timestamp").cast(grid_type))
+    if events.select(~pl.col("amount_per_unit").is_finite().all()).item():
+        raise AdapterError("nonfinite exact funding cashflow")
     from ml4t.backtest.funding import index_funding_events
 
     index_funding_events(events, grid["timestamp"].unique().to_list(), set(grid["asset"].to_list()))

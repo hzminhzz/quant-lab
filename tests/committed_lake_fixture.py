@@ -40,7 +40,7 @@ def commit_fixture(root: Path) -> None:
             symbol = key.split("_")[-2]
         entry.update(
             asset_class="crypto_perp" if domain in {"crypto_perps", "crypto_perp"} else domain,
-            symbol=symbol, provider="hyperliquid" if domain in {"crypto_perps", "crypto_perp"} else "dukascopy",
+            symbol=symbol, provider=entry.get("provider", "hyperliquid" if domain in {"crypto_perps", "crypto_perp"} else "dukascopy"),
             data_kind=entry.get("data_kind", "ohlcv"),
             instrument_semantics=entry.get("instrument_semantics", "perpetual" if domain in {"crypto_perps", "crypto_perp"} else "spot_fx"),
             authority="canonical", qualification="accepted", store_present=True,
@@ -60,6 +60,7 @@ def commit_fixture(root: Path) -> None:
             "metadata": metadata, "quality": {"status": "ok", "fixture": True},
             "ohlcv_auxiliary_columns": [],
             "acceptance": acceptance,
+            **({"eligible_intervals": entry["eligible_intervals"]} if "eligible_intervals" in entry else {}),
             "semantics": {k: entry.get(k) for k in (
                 "provider", "symbol", "asset_class", "sub_family", "frequency", "data_kind",
                 "instrument_semantics", "price_type", "source_symbol", "qualification", "coverage")},

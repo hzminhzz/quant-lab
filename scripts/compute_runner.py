@@ -1172,60 +1172,65 @@ def _finalize_outputs(rc, t_comp_s):
     print("COLAB_RUNNER_STATUS:" + json.dumps(status))
 
 if DETACHED:
-    runner_py = job_root / "_detached_run.py"
-    runner_py.write_text(
-        "import hashlib, json, os, subprocess, tarfile, time\\n"
-        "from pathlib import Path\\n"
-        f"COMMAND = {{COMMAND!r}}\\n"
-        f"cwd = {{cwd!r}}\\n"
-        f"out_root = Path({{str(out_root)!r}})\\n"
-        f"bundle_tar = Path({{str(bundle_tar)!r}})\\n"
-        f"out_tar = Path('/content/out_' + {{JOB_ID!r}} + '.tar.gz')\\n"
-        f"t_env_s = {{t_env_s!r}}\\n"
-        "def _sha256(p):\\n"
-        "    h = hashlib.sha256()\\n"
-        "    with p.open('rb') as f:\\n"
-        "        for c in iter(lambda: f.read(1048576), b''): h.update(c)\\n"
-        "    return h.hexdigest()\\n"
-        "env = os.environ.copy()\\n"
-        f"env['QUANT_SLICE_DIR'] = {{str(slices_root)!r}}\\n"
-        f"env['QUANT_OUTPUT_DIR'] = {{str(out_root)!r}}\\n"
-        "t0 = time.monotonic()\\n"
-        "rc = 127\\n"
-        "with (out_root / 'run.log').open('w', encoding='utf-8') as lf:\\n"
-        "    try:\\n"
-        "        proc = subprocess.run(COMMAND, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)\\n"
-        "        rc = proc.returncode\\n"
-        "    except Exception as exc:\\n"
-        "        lf.write(f'SPAWN_ERROR:{{type(exc).__name__}}:{{exc}}' + chr(10))\\n"
-        "        rc = 127\\n"
-        "t_comp = time.monotonic() - t0\\n"
-        "mem_kb = 0\\n"
-        "with open('/proc/meminfo', 'r', encoding='utf-8') as mf_f:\\n"
-        "    for line in mf_f:\\n"
-        "        if line.startswith('MemTotal:'): mem_kb = int(line.split()[1]); break\\n"
-        "status = {{'exit_code': rc, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}}}\\n"
-        "(out_root / '_runner_status.json').write_text(json.dumps(status), encoding='utf-8')\\n"
-        "out_entries = []\\n"
-        "for p in sorted(out_root.rglob('*')):\\n"
-        "    if p.is_file() and p.name not in ('output_manifest.json', 'run.rc'):\\n"
-        "        out_entries.append({{'rel_path': p.relative_to(out_root).as_posix(), 'sha256': _sha256(p), 'size_bytes': p.stat().st_size}})\\n"
-        "out_sha = hashlib.sha256(json.dumps(out_entries, sort_keys=True, separators=(',', ':')).encode()).hexdigest()\\n"
-        "(out_root / 'output_manifest.json').write_text(json.dumps({{'files': out_entries, 'output_sha256': out_sha}}, indent=2), encoding='utf-8')\\n"
-        "with tarfile.open(out_tar, 'w:gz') as tf: tf.add(out_root, arcname='.')\\n"
-        "if bundle_tar.exists(): bundle_tar.unlink()\\n"
-        "(out_root / 'run.rc').write_text(str(rc), encoding='utf-8')\\n",
-        encoding="utf-8",
-    )
-    proc = subprocess.Popen(
-        [sys.executable, str(runner_py)],
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    print(f"COLAB_JOB_LAUNCHED:{{proc.pid}}")
+    launched_flag = job_root / "_launched.flag"
+    if launched_flag.is_file():
+        print("COLAB_JOB_LAUNCHED:already_running")
+    else:
+        runner_py = job_root / "_detached_run.py"
+        runner_py.write_text(
+            "import hashlib, json, os, subprocess, tarfile, time\\n"
+            "from pathlib import Path\\n"
+            f"COMMAND = {{COMMAND!r}}\\n"
+            f"cwd = {{cwd!r}}\\n"
+            f"out_root = Path({{str(out_root)!r}})\\n"
+            f"bundle_tar = Path({{str(bundle_tar)!r}})\\n"
+            f"out_tar = Path('/content/out_' + {{JOB_ID!r}} + '.tar.gz')\\n"
+            f"t_env_s = {{t_env_s!r}}\\n"
+            "def _sha256(p):\\n"
+            "    h = hashlib.sha256()\\n"
+            "    with p.open('rb') as f:\\n"
+            "        for c in iter(lambda: f.read(1048576), b''): h.update(c)\\n"
+            "    return h.hexdigest()\\n"
+            "env = os.environ.copy()\\n"
+            f"env['QUANT_SLICE_DIR'] = {{str(slices_root)!r}}\\n"
+            f"env['QUANT_OUTPUT_DIR'] = {{str(out_root)!r}}\\n"
+            "t0 = time.monotonic()\\n"
+            "rc = 127\\n"
+            "with (out_root / 'run.log').open('w', encoding='utf-8') as lf:\\n"
+            "    try:\\n"
+            "        proc = subprocess.run(COMMAND, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)\\n"
+            "        rc = proc.returncode\\n"
+            "    except Exception as exc:\\n"
+            "        lf.write(f'SPAWN_ERROR:{{type(exc).__name__}}:{{exc}}' + chr(10))\\n"
+            "        rc = 127\\n"
+            "t_comp = time.monotonic() - t0\\n"
+            "mem_kb = 0\\n"
+            "with open('/proc/meminfo', 'r', encoding='utf-8') as mf_f:\\n"
+            "    for line in mf_f:\\n"
+            "        if line.startswith('MemTotal:'): mem_kb = int(line.split()[1]); break\\n"
+            "status = {{'exit_code': rc, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}}}\\n"
+            "(out_root / '_runner_status.json').write_text(json.dumps(status), encoding='utf-8')\\n"
+            "out_entries = []\\n"
+            "for p in sorted(out_root.rglob('*')):\\n"
+            "    if p.is_file() and p.name not in ('output_manifest.json', 'run.rc'):\\n"
+            "        out_entries.append({{'rel_path': p.relative_to(out_root).as_posix(), 'sha256': _sha256(p), 'size_bytes': p.stat().st_size}})\\n"
+            "out_sha = hashlib.sha256(json.dumps(out_entries, sort_keys=True, separators=(',', ':')).encode()).hexdigest()\\n"
+            "(out_root / 'output_manifest.json').write_text(json.dumps({{'files': out_entries, 'output_sha256': out_sha}}, indent=2), encoding='utf-8')\\n"
+            "with tarfile.open(out_tar, 'w:gz') as tf: tf.add(out_root, arcname='.')\\n"
+            "if bundle_tar.exists(): bundle_tar.unlink()\\n"
+            "(out_root / 'run.rc').write_text(str(rc), encoding='utf-8')\\n",
+            encoding="utf-8",
+        )
+        launched_flag.write_text("1", encoding="utf-8")
+        proc = subprocess.Popen(
+            [sys.executable, str(runner_py)],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        print(f"COLAB_JOB_LAUNCHED:{{proc.pid}}")
 else:
     t_comp0 = time.monotonic()
     proc = subprocess.run(COMMAND, cwd=cwd, env=env, capture_output=True, text=True)
@@ -1591,25 +1596,33 @@ class ColabRunner:
                             encoding="utf-8",
                         )
                         remote_started = True
-                        exec_proc = self._run_cli(
-                            cfg_path,
-                            [
-                                "exec",
-                                "-s",
-                                session,
-                                "--timeout",
-                                str(max(30, spec.timeout_s)),
-                                "-f",
-                                str(wrapper_path),
-                            ],
-                            timeout_s=spec.timeout_s + 60,
-                        )
                         if spec.detached:
+                            exec_proc = self._run_cli_with_retry(
+                                cfg_path,
+                                ["exec", "-s", session, "--timeout", "45", "-f", str(wrapper_path)],
+                                timeout_s=60,
+                                max_attempts=2,
+                                backoff_s=2.0,
+                            )
                             self._poll_remote_job(
                                 cfg_path,
                                 session,
                                 safe_job,
                                 timeout_s=spec.timeout_s,
+                            )
+                        else:
+                            exec_proc = self._run_cli(
+                                cfg_path,
+                                [
+                                    "exec",
+                                    "-s",
+                                    session,
+                                    "--timeout",
+                                    str(max(30, spec.timeout_s)),
+                                    "-f",
+                                    str(wrapper_path),
+                                ],
+                                timeout_s=spec.timeout_s + 60,
                             )
 
                         t_ret0 = time.monotonic()

@@ -1,55 +1,61 @@
-# Quant-Lab Colab Compute Route (Primary Tier-1 Execution)
+# Quant-Lab Colab Compute Route (Colab-First Primary Tier-1 Execution)
 
-`scripts/compute_runner.py` provides the stateless, location-independent Tier-1 compute interface for Quant-Lab (`--backend colab` with `high_mem=True` by default, `--backend local` as the explicit VPS fallback).
+`scripts/compute_runner.py` provides the stateless, content-addressed Tier-1 compute plane for Quant-Lab. Under the Colab-first architecture, **paid Google Colab** (`--backend colab`, `high_mem=True`) is the default execution plane for eligible expensive Tier-1 workloads, while the **VPS** remains the control plane, canonical data authority (`ml4t-data`), Warden admission/ledger authority, and lightweight preparation/verification/fallback backend.
 
 ## Architecture Boundary
 
-- **Tier 1 — Disposable Compute (Primary: Colab `--high-mem`):** Parameter sweeps, feature screening, candidate pruning, and heavy ML/NumPy/PyTorch workloads. Executed via `scripts/compute_runner.py` (`colab --auth=adc`). Outputs are non-authoritative artifacts used to rank candidates.
-- **Tier 2 — Authoritative Settlement (VPS-Only: Warden):** Experiment admission, trial debt, causal verification, `registry.db` mutation, and sealed holdout evaluation remain strictly on the VPS via `quant-lab-appliance` / `warden`. Surviving Tier-1 candidates are settled locally through canonical Warden.
+- **Tier 1 — Elastic Compute Plane (Primary: Paid Colab):** Large causal feature builds, ML4T model fitting, parameter sweeps, exploratory backtests, and robustness/sensitivity grids via `scripts/compute_runner.py` (`colab --auth=adc`). Outputs are non-authoritative artifacts verified by `output_manifest.json`.
+- **Tier 2 — Authoritative Control & Settlement (VPS-Only: Warden):** Experiment admission, trial debt, causal verification, `registry.db` mutation, official scoring, and sealed holdout evaluation remain strictly on the VPS via `quant-lab-appliance` / `warden`.
+- **No Google Drive / No Remote Credentials:** Never run interactive `colab drivemount` or upload `.rclone.conf`, API keys, `registry.db`, or sealed holdout paths.
 
-## Runtime Profile & Verified Benchmarks
+## Workload Routing Matrix
 
-| Route | Hardware | Typical Provisioning | Observed Benchmark (`cot_weekly`, 600-iter ridge) |
-| :--- | :--- | :--- | :--- |
-| Primary (`--backend colab`, `high_mem=True`) | `8 vCPU`, `50.99 GiB` RAM, `225.7 GiB` SSD | `~4–11s` | `12.87s` total (`1.88s` inner) |
-| GPU (`--backend colab`, `gpu="T4"`, `high_mem=True`) | `8 vCPU`, `50.99 GiB` RAM, `Tesla T4` (`15 GiB` VRAM) | `~18s` | `0.35s` CUDA kernel (`29.42s` cold total) |
-| Fallback (`--backend local`) | `8 vCPU`, `23 GiB` RAM (VPS) | `0s` | `59.48s` total (`58.85s` inner) |
+| Workload Class | Default Route | Hardware Profile | Session Mode | Concurrency Cap | Fallback Policy |
+|---|---|---|---|---|---|
+| Data prep, slice fencing, manifest hashing, unit/smoke tests (`<10s`, `<50 MB`) | **VPS Local** | VPS | Local subprocess | Host resource policy | N/A |
+| Warden admission, `registry.db` writes, Tier-2 scoring, sealed holdout | **VPS Warden-Only** | VPS Appliance | `quant-lab-appliance` | Single writer lease | **None** (never on Colab) |
+| Single heavy causal feature build, ML4T training, exploratory backtest | **Colab CPU High-RAM** | `8 vCPU / 50.99 GiB` | Ephemeral or pooled | Max `3` concurrent sessions | `--fallback-to-local` (`fallback_reason` recorded) |
+| Multi-job parameter sweep, sensitivity/robustness grid (shared slice) | **Colab CPU High-RAM Pool** | `8 vCPU / 50.99 GiB` | `session_pool` + `batch` | Max `3` pools / `1` job per pool lock | `--fallback-to-local` (`fallback_reason` recorded) |
+| Deep learning / PyTorch / GPU-accelerated training | **Colab GPU** | `T4` (`15 GiB` VRAM) + `high_mem` | Hardware-keyed `session_pool` | Max `1–2` GPU sessions | Colab CPU High-RAM or VPS local |
 
-*Note: `--gpu L4` dropped the session (`Connection was lost`) and `--gpu A100 --high-mem` returned `503 Service Unavailable` during qualification probes.*
+## Security, Fencing & Integrity Invariants
 
-## Security & Integrity Invariants
+1. **Strict Train Fencing (`split="train"`):** All timestamped slices—including explicit `dataset_slices`—require a `market`/`contract` selector or explicit `train_cutoff_utc` and are filtered strictly `< cutoff` before bundling. Duplicate `dataset_id`s are refused fail-closed (`DUPLICATE_DATASET_ID`). Remote `split="exploratory"` requires explicit `allow_exploratory_remote=True`.
+2. **Holdout & Private Isolation:** `DatasetSliceSpec` and `_assert_safe_path` fail closed (`FORBIDDEN_SLICE_PATH`) on any path containing `holdout` or `private`.
+3. **Safe Archive Extraction:** `_safe_extract_tar` and the remote wrapper reject symlinks, hardlinks, device nodes, and path-traversal members (`UNSAFE_TAR_MEMBER_TYPE`, `UNSAFE_TAR_MEMBER`).
+4. **Pre-Execution Provenance & Idempotency:** `code_sha256`, `slice_digests`, and `job_key` are frozen *before* VM allocation. Identical replays with verified `output_manifest.json` return cached results (`reused_cached_result=True`, `0` CUs burned). Concurrent same-key runs serialize on `fcntl.flock`.
+5. **Guaranteed Allocation & Verified Teardown:** `colab new` runs inside `try/finally`. Ephemeral teardown calls `colab stop` and verifies absence via `colab sessions` (`VERIFIED` vs `UNCERTAIN`).
+6. **Hardware-Keyed Pools, Chunking & Detached Polling:** Pools are named `ql-pool-<pool>-<hw_profile>`, locked via `fcntl.flock`, bounded by `pool_ttl_s` (default `14400s`) and `pool_idle_ttl_s` (default `900s`), and cache slices by digest under `/content/cache_slices/<dataset_id>/<slice_sha256>/`. Bundles `>16 MiB` upload in `16 MiB` SHA-256-verified chunks; jobs run detached and poll incrementally.
 
-1. **Holdout & Private Isolation:** `DatasetSliceSpec` fails closed (`FORBIDDEN_SLICE_PATH`) if any path contains `holdout` or `private`.
-2. **No Drive Mounts / No `rclone.conf`:** Never runs interactive `colab drivemount` or uploads personal Google Drive credentials to ephemeral Colab VMs.
-3. **Fail-Closed Content Verification:** Every dataset slice is hashed locally (`slice_manifest.json`) and re-verified on `/content` SSD before execution (`SLICE_DIGEST_MISMATCH` aborts before running user code).
-4. **Guaranteed Teardown:** Ephemeral sessions (`session_pool=None`) always run `colab --auth=adc stop` in `finally` to prevent leaked billable runtimes.
-
-## JobSpec Usage (Snapshot-Resolved Slices)
-
-Specify either `"market": "<asset_class>/<frequency>"` (e.g., `"crypto_perps/4h"`) or `"contract": "<CONTRACT_ID>"` (e.g., `"CRYPTO_PERPS_1H_V2"`) with `"dataset_slices": []` instead of hand-coding raw Parquet file paths. `scripts/compute_runner.py` resolves the exploratory slice via `warden.snapshot.resolve_market_snapshot`, rejects holdout/private paths (`FORBIDDEN_SLICE_PATH`), verifies `data_snapshot_sha256` fail-closed (`SNAPSHOT_SHA256_MISMATCH`), and defaults to `"split": "train"` (`timestamp < val_start`) so Tier-1 sweeps never leak onto Tier-2's `val_start..val_end` window (pass `"split": "exploratory"` only when full exploratory bars are explicitly needed).
-
-```json
-{
-  "job_id": "crypto-perps-4h-screen",
-  "market": "crypto_perps/4h",
-  "dataset_slices": [],
-  "code_paths": ["scripts/screen_candidate.py"],
-  "command": ["python3", "scripts/screen_candidate.py"],
-  "output_dir": ".workspace/compute_out/crypto-perps-4h-screen"
-}
-```
-
-*(Swap `"market": "crypto_perps/4h"` for `"contract": "CRYPTO_PERPS_1H_V2"` when pinning an explicit contract ID; specifying both raises `JOBSPEC_CONFLICT`.)*
-
-## CLI Usage
+## CLI & Warden Seam Usage
 
 ```bash
-# Primary route (Colab --high-mem by default)
+# Single Colab job (default --backend colab, high_mem=True)
 python3 scripts/compute_runner.py run --spec job.json
+
+# Multi-job batch sharing a hardware-keyed pool (auto-stops pools on exit)
+python3 scripts/compute_runner.py batch --spec batch.json
 
 # Explicit VPS fallback
 python3 scripts/compute_runner.py run --backend local --spec job.json
 
-# Stop a pooled session
-python3 scripts/compute_runner.py stop --session ql-pool-my-pool
+# Stop a pooled session and verify teardown
+python3 scripts/compute_runner.py stop --session ql-pool-my-pool-cpu-hm
+
+# Read-only native Warden research-context inspection
+uv run --frozen warden control --request '{"schema_version":1,"operation":"inspect","view":"research-context","hypothesis_id":"HYP-EXAMPLE","limit":10}' --json
 ```
+
+## Representative Paid-Colab Acceptance Pilot
+
+```bash
+# Safe local dry-run (synthetic train-only data, mocked transport, 0 CUs)
+uv run --frozen python scripts/pilot_colab_acceptance.py --mode local-dry-run --output-dir /tmp/ql-pilot-dryrun
+
+# Live paid-Colab pilot (requires explicit owner authorization)
+uv run --frozen python scripts/pilot_colab_acceptance.py --mode live-pilot --authorize-paid-colab --output-dir /tmp/ql-pilot-live
+```
+
+## Rollback
+
+Revert `scripts/compute_runner.py`, `scripts/pilot_colab_acceptance.py`, `src/warden_ops/control*.py`, `src/warden_ops/readonly.py`, `tests/test_compute_runner.py`, and `docs/COLAB-COMPUTE-ROUTE.md`. Never delete existing `tier1_sweep_receipts`, never relax train fences or tar checks, and never rewind `registry.db`.

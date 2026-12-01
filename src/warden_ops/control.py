@@ -17,7 +17,7 @@ from warden_ops.readonly import open_readonly
 
 def _git(root: Path, *args: str) -> bytes | None:
     try:
-        result = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5, check=False)
+        result = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=2, check=False)
         return result.stdout if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -138,6 +138,59 @@ class Control:
                                remedy="use an objective-specific hypothesis view")
         return result
 
+    def _inspect_research_context(self, request) -> dict:
+        registry = open_readonly(self.registry_path)
+        if registry is not None:
+            try:
+                ledger_ctx = registry.read_research_context(
+                    hypothesis_id=request.hypothesis_id, limit=request.limit
+                )
+                ledger_status = "AVAILABLE"
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                ledger_ctx = {"intents": [], "candidates": [], "bindings": [],
+                              "tier1_sweeps": [], "missing_tables": [str(exc)[:200]]}
+                ledger_status = "UNAVAILABLE"
+        else:
+            ledger_ctx = {"intents": [], "candidates": [], "bindings": [],
+                          "tier1_sweeps": [], "missing_tables": ["registry_missing"]}
+            ledger_status = "MISSING"
+
+        compute_out = self.caller_root / ".workspace" / "compute_out"
+        local_receipts: list[dict] = []
+        if compute_out.is_dir() and not compute_out.is_symlink():
+            for p in sorted(compute_out.rglob("job_receipt_*.json"))[: request.limit]:
+                if p.is_symlink() or any(par.is_symlink() for par in p.parents if par != compute_out):
+                    continue
+                try:
+                    doc = json.loads(p.read_text(encoding="utf-8"))
+                    local_receipts.append({
+                        "job_id": doc.get("job_id"),
+                        "job_key": doc.get("job_key"),
+                        "backend": doc.get("backend"),
+                        "hw_profile": doc.get("hw_profile"),
+                        "exit_code": doc.get("exit_code"),
+                        "teardown_status": doc.get("teardown_status"),
+                        "sweep_id": (doc.get("tier1_sweep_receipt") or {}).get("sweep_id"),
+                        "receipt_path": str(p.relative_to(self.caller_root)),
+                    })
+                except (OSError, ValueError, TypeError):
+                    continue
+
+        return Result(
+            ok=True,
+            status="OK",
+            observed_at=time.time(),
+            value={
+                "view": "research-context",
+                "hypothesis_id": request.hypothesis_id,
+                "ledger_status": ledger_status,
+                **ledger_ctx,
+                "local_compute_receipts": local_receipts,
+                "scientific_writes": 0,
+                "sealed_access": False,
+            },
+        ).model_dump(mode="json")
+
     def handle(self, payload: dict) -> dict:
         try:
             if len(json.dumps(payload, allow_nan=False).encode()) > 131072:
@@ -160,6 +213,8 @@ class Control:
         if request.operation == "inspect" and request.view == "findings":
             from warden_ops.findings import inspect_findings
             return inspect_findings(self, request)
+        if request.operation == "inspect" and request.view == "research-context":
+            return self._inspect_research_context(request)
         if request.operation in {"enqueue", "job-status", "cancel-job", "recover-job"}:
             from warden.lease import MutationBusy
             from warden_ops.jobs import JobQueue

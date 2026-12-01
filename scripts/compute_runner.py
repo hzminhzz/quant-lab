@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Stateless compute runner and content-addressed dataset slice staging."""
+"""Stateless compute runner, content-addressed dataset slice staging, and Colab-first execution."""
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import fcntl
 import hashlib
 import json
 import math
@@ -17,16 +18,22 @@ import tarfile
 import tempfile
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 DEFAULT_COLAB_BIN = os.environ.get("COLAB_BIN", "/home/quant/.local/bin/colab")
 DEFAULT_BACKEND = "colab"
 DEFAULT_HIGH_MEM = True
+DEFAULT_UPLOAD_CHUNK_MB = 16
+DEFAULT_POOL_TTL_S = 14400
+DEFAULT_POOL_IDLE_TTL_S = 900
 FORBIDDEN_PATH_PARTS = frozenset({"holdout", "private"})
 EXCLUDED_CODE_PARTS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"})
 MANIFEST_FILENAME = "slice_manifest.json"
+OUTPUT_MANIFEST_FILENAME = "output_manifest.json"
 TIER1_RECEIPT_LOG = "tier1_sweep_receipts.jsonl"
 SWEEP_METRICS_FILENAME = "sweep_metrics.json"
 VALID_SPLITS = frozenset({"train", "exploratory"})
@@ -52,9 +59,24 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
 def _sanitize_name(name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-")
     return cleaned[:40] or "job"
+
+
+@contextmanager
+def _file_lock(lock_path: Path) -> Iterator[None]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -101,8 +123,7 @@ def build_slice_manifest(spec: DatasetSliceSpec) -> dict[str, Any]:
         {"rel_path": rel, "sha256": _sha256_file(path), "size_bytes": path.stat().st_size}
         for rel, path in files
     ]
-    canonical = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    slice_sha256 = hashlib.sha256(canonical).hexdigest()
+    slice_sha256 = hashlib.sha256(_canonical_json(entries).encode("utf-8")).hexdigest()
 
     if spec.generation_digest is not None and slice_sha256 != spec.generation_digest:
         raise ValueError(
@@ -137,8 +158,7 @@ def verify_slice_manifest(root: Path, manifest: dict[str, Any]) -> None:
             raise ValueError(f"SLICE_DIGEST_MISMATCH:{dataset_id}:corrupted:{rel}")
         actual_entries.append({"rel_path": rel, "sha256": digest, "size_bytes": size})
 
-    canonical = json.dumps(actual_entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    actual_sha = hashlib.sha256(canonical).hexdigest()
+    actual_sha = hashlib.sha256(_canonical_json(actual_entries).encode("utf-8")).hexdigest()
     if actual_sha != manifest.get("slice_sha256"):
         raise ValueError(f"SLICE_DIGEST_MISMATCH:{dataset_id}:root_digest")
 
@@ -161,6 +181,14 @@ class JobSpec:
     n_cells: int = 1
     k_eff_tier1: float | None = None
     registry_db: str | None = None
+    train_cutoff_utc: str | None = None
+    allow_exploratory_remote: bool = False
+    force_rerun: bool = False
+    fallback_to_local: bool = False
+    pool_ttl_s: int = DEFAULT_POOL_TTL_S
+    pool_idle_ttl_s: int = DEFAULT_POOL_IDLE_TTL_S
+    upload_chunk_mb: int = DEFAULT_UPLOAD_CHUNK_MB
+    detached: bool = True
 
     def __post_init__(self) -> None:
         if (self.market or "").strip() and (self.contract or "").strip():
@@ -173,6 +201,8 @@ class JobSpec:
             kf = float(self.k_eff_tier1)
             if not math.isfinite(kf) or kf < 0.0 or kf > float(self.n_cells) + 1e-9:
                 raise ValueError(f"INVALID_K_EFF_TIER1:{kf}: must lie in [0, {self.n_cells}]")
+        if self.upload_chunk_mb < 1:
+            raise ValueError(f"INVALID_UPLOAD_CHUNK_MB:{self.upload_chunk_mb}")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> JobSpec:
@@ -195,11 +225,42 @@ class JobSpec:
                 float(data["k_eff_tier1"]) if data.get("k_eff_tier1") is not None else None
             ),
             registry_db=str(data["registry_db"]) if data.get("registry_db") is not None else None,
+            train_cutoff_utc=data.get("train_cutoff_utc"),
+            allow_exploratory_remote=bool(data.get("allow_exploratory_remote", False)),
+            force_rerun=bool(data.get("force_rerun", False)),
+            fallback_to_local=bool(data.get("fallback_to_local", False)),
+            pool_ttl_s=int(data.get("pool_ttl_s", DEFAULT_POOL_TTL_S)),
+            pool_idle_ttl_s=int(data.get("pool_idle_ttl_s", DEFAULT_POOL_IDLE_TTL_S)),
+            upload_chunk_mb=int(data.get("upload_chunk_mb", DEFAULT_UPLOAD_CHUNK_MB)),
+            detached=bool(data.get("detached", True)),
         )
 
     @classmethod
     def from_json(cls, path: Path) -> JobSpec:
         return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def hw_profile(spec: JobSpec) -> str:
+    """Canonical hardware profile tag for Colab pool isolation and job keying."""
+    if spec.gpu:
+        return f"gpu-{_sanitize_name(spec.gpu).lower()}"
+    return "cpu-hm" if spec.high_mem else "cpu-std"
+
+
+def _has_timestamp_column(source_path: Path, glob_pattern: str = "*.parquet") -> bool:
+    import polars as pl
+
+    resolved = source_path.resolve()
+    if resolved.is_file():
+        if resolved.suffix.lower() != ".parquet":
+            return False
+        return "timestamp" in pl.scan_parquet(resolved).collect_schema().names()
+    if resolved.is_dir():
+        for pq in sorted(resolved.rglob(glob_pattern)):
+            if pq.is_file() and pq.suffix.lower() == ".parquet":
+                if "timestamp" in pl.scan_parquet(pq).collect_schema().names():
+                    return True
+    return False
 
 
 def _fence_train_parquet(source_path: Path, val_start_iso: str, dest_dir: Path) -> Path:
@@ -210,7 +271,11 @@ def _fence_train_parquet(source_path: Path, val_start_iso: str, dest_dir: Path) 
     cutoff_utc = cutoff.astimezone(UTC) if cutoff.tzinfo is not None else cutoff.replace(tzinfo=UTC)
     lf = pl.scan_parquet(source_path)
     ts_dtype = lf.collect_schema()["timestamp"]
-    cutoff_lit = cutoff_utc.replace(tzinfo=None) if getattr(ts_dtype, "time_zone", None) is None else cutoff_utc
+    cutoff_lit = (
+        cutoff_utc.replace(tzinfo=None)
+        if getattr(ts_dtype, "time_zone", None) is None
+        else cutoff_utc
+    )
     filtered = lf.filter(pl.col("timestamp") < cutoff_lit).collect()
     if filtered.height == 0:
         raise ValueError(f"EMPTY_TRAIN_SLICE:{source_path}:val_start={val_start_iso}")
@@ -220,85 +285,196 @@ def _fence_train_parquet(source_path: Path, val_start_iso: str, dest_dir: Path) 
     return out_path
 
 
+def _fence_train_slice(
+    spec_slice: DatasetSliceSpec, cutoff_iso: str, dest_dir: Path
+) -> DatasetSliceSpec:
+    """Fence an explicit Parquet file or directory slice strictly below ``cutoff_iso``."""
+    if spec_slice.generation_digest is not None:
+        build_slice_manifest(spec_slice)
+    resolved = spec_slice.source_path.resolve()
+    if resolved.is_file():
+        out_path = _fence_train_parquet(resolved, cutoff_iso, dest_dir)
+        return DatasetSliceSpec(
+            dataset_id=spec_slice.dataset_id,
+            source_path=out_path,
+            glob_pattern=spec_slice.glob_pattern,
+            max_files=spec_slice.max_files,
+        )
+    matched = sorted(p for p in resolved.rglob(spec_slice.glob_pattern) if p.is_file())
+    if spec_slice.max_files is not None:
+        matched = matched[: spec_slice.max_files]
+    if not matched:
+        raise ValueError(f"EMPTY_SLICE:{resolved}:{spec_slice.glob_pattern}")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for p in matched:
+        rel = p.relative_to(resolved)
+        _fence_train_parquet(p, cutoff_iso, (dest_dir / rel).parent)
+    return DatasetSliceSpec(
+        dataset_id=spec_slice.dataset_id,
+        source_path=dest_dir,
+        glob_pattern=spec_slice.glob_pattern,
+        max_files=spec_slice.max_files,
+    )
+
+
 def _resolve_job_context(
-    spec: JobSpec, repo_root: Path, *, work_dir: Path | None = None
+    spec: JobSpec,
+    repo_root: Path,
+    *,
+    work_dir: Path | None = None,
+    backend: str = "local",
 ) -> tuple[list[DatasetSliceSpec], dict[str, str]]:
-    """Resolve explicit dataset_slices plus MarketSnapshot metadata for sweep receipts."""
-    slices = list(spec.dataset_slices)
+    """Resolve and strictly train-fence all dataset slices + MarketSnapshot metadata."""
+    seen_ids: set[str] = set()
+    for s in spec.dataset_slices:
+        if s.dataset_id in seen_ids:
+            raise ValueError(f"DUPLICATE_DATASET_ID:{s.dataset_id}")
+        seen_ids.add(s.dataset_id)
+
     selector = (spec.market or spec.contract or "").strip()
-    if not selector:
-        return slices, {}
+    snap = None
+    meta: dict[str, str] = {}
 
-    try:
-        from warden.snapshot import resolve_market_snapshot
-    except ModuleNotFoundError:
-        src_dir = str((repo_root / "src").resolve())
-        if src_dir not in sys.path:
-            sys.path.insert(0, src_dir)
-        from warden.snapshot import resolve_market_snapshot
+    if selector:
+        try:
+            from warden.snapshot import resolve_market_snapshot
+        except ModuleNotFoundError:
+            src_dir = str((repo_root / "src").resolve())
+            if src_dir not in sys.path:
+                sys.path.insert(0, src_dir)
+            from warden.snapshot import resolve_market_snapshot
 
-    snap = resolve_market_snapshot(selector, repo_root=repo_root)
-    source_path = (repo_root / snap.exploratory_data_path).resolve()
-    _assert_safe_path(source_path, role=f"snapshot:{snap.contract_id}")
-    if not source_path.is_file():
-        raise FileNotFoundError(f"SNAPSHOT_DATA_MISSING:{snap.contract_id}:{source_path}")
-    if snap.data_snapshot_sha256:
-        actual = _sha256_file(source_path)
-        if actual != snap.data_snapshot_sha256:
+        snap = resolve_market_snapshot(selector, repo_root=repo_root)
+        if snap.contract_id in seen_ids:
+            raise ValueError(f"DUPLICATE_DATASET_ID:{snap.contract_id}")
+
+    cutoff = (snap.val_start if snap is not None else None) or spec.train_cutoff_utc
+
+    if backend == "colab":
+        if spec.split == "exploratory" and not spec.allow_exploratory_remote:
             raise ValueError(
-                f"SNAPSHOT_SHA256_MISMATCH:{snap.contract_id}:expected={snap.data_snapshot_sha256},got={actual}"
+                "REMOTE_EXPLORATORY_FORBIDDEN: split='exploratory' requires allow_exploratory_remote=True"
+            )
+        if spec.split == "train" and not cutoff:
+            raise ValueError(
+                "UNFENCED_REMOTE_SLICE: Colab train jobs require market/contract selector or train_cutoff_utc"
             )
 
-    if spec.split == "train" and snap.val_start:
-        base_dir = work_dir or Path(tempfile.mkdtemp(prefix="ql-fenced-"))
-        staged_path = _fence_train_parquet(
-            source_path, snap.val_start, base_dir / f"fenced_{snap.contract_id}"
-        )
-    else:
-        staged_path = source_path
+    base_dir = work_dir or Path(tempfile.mkdtemp(prefix="ql-fenced-"))
+    resolved_slices: list[DatasetSliceSpec] = []
 
-    if snap.contract_id not in {s.dataset_id for s in slices}:
-        slices.append(DatasetSliceSpec(dataset_id=snap.contract_id, source_path=staged_path))
-    meta = {
-        "contract_id": str(snap.contract_id),
-        "selection_group_id": str(snap.selection_group_id or f"{snap.asset_class}:{snap.frequency}"),
-        "dataset_sha256": str(snap.data_snapshot_sha256 or _sha256_file(source_path)),
-    }
-    return slices, meta
+    for s in spec.dataset_slices:
+        if spec.split == "train":
+            has_ts = _has_timestamp_column(s.source_path, s.glob_pattern)
+            if has_ts:
+                if not cutoff:
+                    raise ValueError(
+                        f"UNFENCED_TRAIN_SLICE:{s.dataset_id}: timestamped slice requires selector or train_cutoff_utc"
+                    )
+                resolved_slices.append(
+                    _fence_train_slice(s, cutoff, base_dir / f"fenced_{_sanitize_name(s.dataset_id)}")
+                )
+                continue
+        resolved_slices.append(s)
+
+    if snap is not None:
+        source_path = (repo_root / snap.exploratory_data_path).resolve()
+        _assert_safe_path(source_path, role=f"snapshot:{snap.contract_id}")
+        if not source_path.is_file():
+            raise FileNotFoundError(f"SNAPSHOT_DATA_MISSING:{snap.contract_id}:{source_path}")
+        if snap.data_snapshot_sha256:
+            actual = _sha256_file(source_path)
+            if actual != snap.data_snapshot_sha256:
+                raise ValueError(
+                    f"SNAPSHOT_SHA256_MISMATCH:{snap.contract_id}:expected={snap.data_snapshot_sha256},got={actual}"
+                )
+        if spec.split == "train" and snap.val_start:
+            staged_path = _fence_train_parquet(
+                source_path, snap.val_start, base_dir / f"fenced_{snap.contract_id}"
+            )
+        else:
+            staged_path = source_path
+
+        resolved_slices.append(DatasetSliceSpec(dataset_id=snap.contract_id, source_path=staged_path))
+        meta = {
+            "contract_id": str(snap.contract_id),
+            "selection_group_id": str(
+                snap.selection_group_id or f"{snap.asset_class}:{snap.frequency}"
+            ),
+            "dataset_sha256": str(snap.data_snapshot_sha256 or _sha256_file(source_path)),
+            "cutoff_utc": str(cutoff or ""),
+        }
+    elif cutoff:
+        meta = {"cutoff_utc": str(cutoff)}
+
+    return resolved_slices, meta
 
 
 def _resolve_job_slices(
-    spec: JobSpec, repo_root: Path, *, work_dir: Path | None = None
+    spec: JobSpec, repo_root: Path, *, work_dir: Path | None = None, backend: str = "local"
 ) -> list[DatasetSliceSpec]:
     """Resolve explicit dataset_slices plus any ``market`` or ``contract`` MarketSnapshot."""
-    slices, _ = _resolve_job_context(spec, repo_root, work_dir=work_dir)
+    slices, _ = _resolve_job_context(spec, repo_root, work_dir=work_dir, backend=backend)
     return slices
 
 
-def _code_and_command_sha256(repo_root: Path, code_paths: list[str], command: list[str]) -> str:
-    """Deterministic SHA-256 over ALL staged code files AND exact CLI command arguments.
-
-    Binding both code bytes and command arguments ensures two runs of the same script
-    with different CLI flags (e.g. ``--seed 1`` vs ``--seed 2``) never collide.
-    """
-    entries: list[list[str]] = []
+def _build_code_manifest(
+    repo_root: Path, code_paths: list[str], command: list[str]
+) -> tuple[dict[str, Any], str]:
+    """Compute pre-execution code file manifest and deterministic SHA-256 over code + command."""
+    entries: list[dict[str, Any]] = []
+    hash_pairs: list[list[str]] = []
     for raw in sorted(code_paths):
         src = (repo_root / raw).resolve()
         _assert_safe_path(src, role="code")
         if src.is_file():
-            entries.append([Path(raw).as_posix(), _sha256_file(src)])
+            dig = _sha256_file(src)
+            rel = Path(raw).as_posix()
+            entries.append({"rel_path": rel, "sha256": dig, "size_bytes": src.stat().st_size})
+            hash_pairs.append([rel, dig])
         elif src.is_dir():
             for item in sorted(src.rglob("*")):
                 if any(part in EXCLUDED_CODE_PARTS for part in item.parts):
                     continue
                 if item.is_file():
                     _assert_safe_path(item, role="code")
+                    dig = _sha256_file(item)
                     rel = (Path(raw) / item.relative_to(src)).as_posix()
-                    entries.append([rel, _sha256_file(item)])
-    payload = {"code": entries, "command": list(command)}
-    return hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+                    entries.append({"rel_path": rel, "sha256": dig, "size_bytes": item.stat().st_size})
+                    hash_pairs.append([rel, dig])
+    payload = {"code": hash_pairs, "command": list(command)}
+    code_sha256 = hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+    return {"files": entries, "command": list(command), "code_sha256": code_sha256}, code_sha256
+
+
+def _code_and_command_sha256(repo_root: Path, code_paths: list[str], command: list[str]) -> str:
+    """Deterministic SHA-256 over ALL staged code files AND exact CLI command arguments."""
+    _, code_sha256 = _build_code_manifest(repo_root, code_paths, command)
+    return code_sha256
+
+
+def _compute_job_key(
+    *,
+    spec: JobSpec,
+    backend: str,
+    code_sha256: str,
+    slice_digests: dict[str, str],
+    snapshot_meta: dict[str, str],
+) -> str:
+    """Deterministic content-addressed execution key computed prior to VM allocation."""
+    payload = {
+        "job_id": spec.job_id,
+        "backend": backend,
+        "hw_profile": hw_profile(spec) if backend == "colab" else "local",
+        "contract_id": snapshot_meta.get("contract_id", ""),
+        "split": spec.split,
+        "cutoff_utc": snapshot_meta.get("cutoff_utc", spec.train_cutoff_utc or ""),
+        "slice_digests": slice_digests,
+        "code_sha256": code_sha256,
+        "command": list(spec.command),
+        "pip_packages": list(spec.pip_packages),
+    }
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
 
 def _effective_rank_from_matrix(matrix_raw: Any) -> float | None:
@@ -345,15 +521,36 @@ def _write_receipt_exclusive(path: Path, payload_bytes: bytes) -> None:
         raise
 
 
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, suffix=".tmp", delete=False, encoding="utf-8"
+    ) as handle:
+        tmp_path = Path(handle.name)
+        try:
+            handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    os.replace(tmp_path, path)
+
+
 def _emit_tier1_sweep_receipt(
     *,
     spec: JobSpec,
     backend: str,
     out_dir: Path,
     slice_digests: dict[str, str],
+    code_sha256: str,
+    job_key: str,
+    attempt_id: str,
     exit_code: int,
     repo_root: Path,
     snapshot_meta: dict[str, str],
+    teardown_status: str = "N/A",
+    fallback_reason: str | None = None,
 ) -> dict[str, Any]:
     """Emit append-only Tier-1 sweep receipt files and optionally persist under mutation_lease."""
     n_cells = int(spec.n_cells)
@@ -385,32 +582,34 @@ def _emit_tier1_sweep_receipt(
     contract_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_cid)).strip("_") or "TIER1_UNBOUND"
     selection_group_id = snapshot_meta.get("selection_group_id") or f"TIER1:{contract_id}"
     dataset_sha256 = snapshot_meta.get("dataset_sha256") or hashlib.sha256(
-        json.dumps(slice_digests, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        _canonical_json(slice_digests).encode("utf-8")
     ).hexdigest()
-    code_sha256 = _code_and_command_sha256(repo_root, spec.code_paths, spec.command)
 
     sweep_id = "SWP-" + hashlib.sha256(
-        json.dumps(
+        _canonical_json(
             [
                 spec.job_id,
                 selection_group_id,
                 contract_id,
+                spec.split,
                 n_cells,
                 k_eff,
                 code_sha256,
                 dataset_sha256,
-            ],
-            sort_keys=True,
-            separators=(",", ":"),
+                slice_digests,
+            ]
         ).encode("utf-8")
     ).hexdigest()[:24]
 
     receipt_path = out_dir / f"tier1_sweep_receipt_{sweep_id}.json"
     receipt: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "sweep_id": sweep_id,
         "job_id": spec.job_id,
+        "job_key": job_key,
+        "attempt_id": attempt_id,
         "backend": backend,
+        "hw_profile": hw_profile(spec) if backend == "colab" else "local",
         "split": spec.split,
         "selection_group_id": selection_group_id,
         "contract_id": contract_id,
@@ -420,6 +619,8 @@ def _emit_tier1_sweep_receipt(
         "dataset_sha256": dataset_sha256,
         "slice_digests": dict(slice_digests),
         "exit_code": int(exit_code),
+        "teardown_status": teardown_status,
+        "fallback_reason": fallback_reason,
         "receipt_path": str(receipt_path),
     }
 
@@ -469,6 +670,9 @@ class RunTelemetry:
     t_return_s: float
     t_total_s: float
     hardware: dict[str, Any] = dataclasses.field(default_factory=dict)
+    hw_profile: str = ""
+    reused_session: bool = False
+    upload_bytes: int = 0
 
 
 @dataclasses.dataclass
@@ -480,6 +684,11 @@ class RunResult:
     telemetry: RunTelemetry
     slice_digests: dict[str, str]
     tier1_sweep_receipt: dict[str, Any] | None = None
+    job_key: str = ""
+    attempt_id: str = ""
+    reused_cached_result: bool = False
+    teardown_status: str = "N/A"
+    fallback_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -510,13 +719,117 @@ def _stage_slices_locally(
 
 
 def _safe_extract_tar(tar_path: Path, dest: Path) -> None:
+    """Safely extract regular files and directories only; reject symlinks, hardlinks, and escapes."""
     dest_resolved = dest.resolve()
     with tarfile.open(tar_path, "r:gz") as tf:
         for member in tf.getmembers():
+            if not (member.isreg() or member.isdir()):
+                raise ValueError(f"UNSAFE_TAR_MEMBER_TYPE:{member.name}")
+            posix = PurePosixPath(member.name)
+            if posix.is_absolute() or ".." in posix.parts:
+                raise ValueError(f"UNSAFE_TAR_MEMBER:{member.name}")
             target = (dest_resolved / member.name).resolve()
             if target != dest_resolved and not str(target).startswith(str(dest_resolved) + os.sep):
                 raise ValueError(f"UNSAFE_TAR_MEMBER:{member.name}")
-        tf.extractall(dest_resolved)
+        try:
+            tf.extractall(dest_resolved, filter="data")
+        except TypeError:
+            tf.extractall(dest_resolved)
+
+
+def _verify_output_manifest(root: Path) -> dict[str, Any] | None:
+    mf_path = root / OUTPUT_MANIFEST_FILENAME
+    if not mf_path.is_file():
+        return None
+    manifest = json.loads(mf_path.read_text(encoding="utf-8"))
+    entries = manifest.get("files")
+    if not isinstance(entries, list):
+        raise TypeError("OUTPUT_DIGEST_MISMATCH:invalid_manifest")
+    actual_entries: list[dict[str, Any]] = []
+    for entry in entries:
+        rel = str(entry["rel_path"])
+        target = (root / rel).resolve()
+        if not str(target).startswith(str(root.resolve()) + os.sep):
+            raise ValueError(f"OUTPUT_DIGEST_MISMATCH:path_escape:{rel}")
+        if not target.is_file():
+            raise ValueError(f"OUTPUT_DIGEST_MISMATCH:missing:{rel}")
+        dig = _sha256_file(target)
+        sz = target.stat().st_size
+        if dig != entry["sha256"] or sz != entry["size_bytes"]:
+            raise ValueError(f"OUTPUT_DIGEST_MISMATCH:corrupted:{rel}")
+        actual_entries.append({"rel_path": rel, "sha256": dig, "size_bytes": sz})
+    actual_sha = hashlib.sha256(_canonical_json(actual_entries).encode("utf-8")).hexdigest()
+    if actual_sha != manifest.get("output_sha256"):
+        raise ValueError("OUTPUT_DIGEST_MISMATCH:root_digest")
+    return manifest
+
+
+def _try_load_cached_result(
+    spec: JobSpec, out_dir: Path, job_key: str
+) -> RunResult | None:
+    if spec.force_rerun:
+        return None
+    receipt_path = out_dir / f"job_receipt_{job_key[:24]}.json"
+    if not receipt_path.is_file():
+        return None
+    try:
+        cached = json.loads(receipt_path.read_text(encoding="utf-8"))
+        if cached.get("job_key") != job_key or int(cached.get("exit_code", -1)) != 0:
+            return None
+        if (out_dir / OUTPUT_MANIFEST_FILENAME).is_file():
+            _verify_output_manifest(out_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return RunResult(
+        job_id=spec.job_id,
+        backend=str(cached.get("backend", "colab")),
+        exit_code=0,
+        output_dir=str(out_dir),
+        telemetry=RunTelemetry(
+            backend=str(cached.get("backend", "colab")),
+            t_startup_s=0.0,
+            t_env_s=0.0,
+            t_data_s=0.0,
+            t_compute_s=0.0,
+            t_return_s=0.0,
+            t_total_s=0.0,
+            hardware=dict(cached.get("hardware", {})),
+            hw_profile=str(cached.get("hw_profile", "")),
+            reused_session=False,
+            upload_bytes=0,
+        ),
+        slice_digests=dict(cached.get("slice_digests", {})),
+        tier1_sweep_receipt=cached.get("tier1_sweep_receipt"),
+        job_key=job_key,
+        attempt_id=str(cached.get("attempt_id", "")),
+        reused_cached_result=True,
+        teardown_status="CACHED_REPLAY",
+        fallback_reason=cached.get("fallback_reason"),
+    )
+
+
+def _record_job_receipt(out_dir: Path, result: RunResult) -> None:
+    if not result.job_key:
+        return
+    receipt_path = out_dir / f"job_receipt_{result.job_key[:24]}.json"
+    _atomic_write_json(
+        receipt_path,
+        {
+            "schema_version": 1,
+            "job_id": result.job_id,
+            "job_key": result.job_key,
+            "attempt_id": result.attempt_id,
+            "backend": result.backend,
+            "hw_profile": result.telemetry.hw_profile,
+            "exit_code": result.exit_code,
+            "hardware": result.telemetry.hardware,
+            "slice_digests": result.slice_digests,
+            "tier1_sweep_receipt": result.tier1_sweep_receipt,
+            "teardown_status": result.teardown_status,
+            "fallback_reason": result.fallback_reason,
+            "recorded_at": time.time(),
+        },
+    )
 
 
 class LocalRunner:
@@ -525,68 +838,145 @@ class LocalRunner:
     def __init__(self, repo_root: Path | None = None) -> None:
         self.repo_root = (repo_root or Path.cwd()).resolve()
 
-    def run(self, spec: JobSpec) -> RunResult:
+    def run(self, spec: JobSpec, *, fallback_reason: str | None = None) -> RunResult:
         t0 = time.monotonic()
         out_dir = Path(spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
+        attempt_id = f"att-{uuid.uuid4().hex[:12]}"
 
         with tempfile.TemporaryDirectory(prefix=f"ql-local-{_sanitize_name(spec.job_id)}-") as tmp:
-            resolved_slices, snap_meta = _resolve_job_context(spec, self.repo_root, work_dir=Path(tmp))
+            resolved_slices, snap_meta = _resolve_job_context(
+                spec, self.repo_root, work_dir=Path(tmp), backend="local"
+            )
             slices_root = Path(tmp) / "slices"
             slices_root.mkdir(parents=True, exist_ok=True)
             t_data0 = time.monotonic()
             _, slice_digests = _stage_slices_locally(resolved_slices, slices_root)
             t_data_s = time.monotonic() - t_data0
 
-            env = os.environ.copy()
-            env["QUANT_SLICE_DIR"] = str(slices_root)
-            env["QUANT_OUTPUT_DIR"] = str(out_dir)
-
-            t_comp0 = time.monotonic()
-            proc = subprocess.run(
-                spec.command,
-                cwd=str(self.repo_root),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=spec.timeout_s,
-                check=False,
-            )
-            t_compute_s = time.monotonic() - t_comp0
-
-        (out_dir / "run.log").write_text(
-            (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""),
-            encoding="utf-8",
-        )
-        receipt = _emit_tier1_sweep_receipt(
-            spec=spec,
-            backend="local",
-            out_dir=out_dir,
-            slice_digests=slice_digests,
-            exit_code=proc.returncode,
-            repo_root=self.repo_root,
-            snapshot_meta=snap_meta,
-        )
-        t_total_s = time.monotonic() - t0
-        return RunResult(
-            job_id=spec.job_id,
-            backend="local",
-            exit_code=proc.returncode,
-            output_dir=str(out_dir),
-            telemetry=RunTelemetry(
+            _, code_sha256 = _build_code_manifest(self.repo_root, spec.code_paths, spec.command)
+            job_key = _compute_job_key(
+                spec=spec,
                 backend="local",
-                t_startup_s=0.0,
-                t_env_s=0.0,
-                t_data_s=round(t_data_s, 4),
-                t_compute_s=round(t_compute_s, 4),
-                t_return_s=0.0,
-                t_total_s=round(t_total_s, 4),
-                hardware={"cpus": os.cpu_count()},
-            ),
-            slice_digests=slice_digests,
-            tier1_sweep_receipt=receipt,
-        )
+                code_sha256=code_sha256,
+                slice_digests=slice_digests,
+                snapshot_meta=snap_meta,
+            )
+
+            with _file_lock(out_dir / f".lock-{job_key[:16]}"):
+                cached = _try_load_cached_result(spec, out_dir, job_key)
+                if cached is not None:
+                    return cached
+
+                env = os.environ.copy()
+                env["QUANT_SLICE_DIR"] = str(slices_root)
+                env["QUANT_OUTPUT_DIR"] = str(out_dir)
+
+                t_comp0 = time.monotonic()
+                proc = subprocess.run(
+                    spec.command,
+                    cwd=str(self.repo_root),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=spec.timeout_s,
+                    check=False,
+                )
+                t_compute_s = time.monotonic() - t_comp0
+
+                (out_dir / "run.log").write_text(
+                    (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""),
+                    encoding="utf-8",
+                )
+                receipt = _emit_tier1_sweep_receipt(
+                    spec=spec,
+                    backend="local",
+                    out_dir=out_dir,
+                    slice_digests=slice_digests,
+                    code_sha256=code_sha256,
+                    job_key=job_key,
+                    attempt_id=attempt_id,
+                    exit_code=proc.returncode,
+                    repo_root=self.repo_root,
+                    snapshot_meta=snap_meta,
+                    teardown_status="N/A",
+                    fallback_reason=fallback_reason,
+                )
+                t_total_s = time.monotonic() - t0
+                res = RunResult(
+                    job_id=spec.job_id,
+                    backend="local",
+                    exit_code=proc.returncode,
+                    output_dir=str(out_dir),
+                    telemetry=RunTelemetry(
+                        backend="local",
+                        t_startup_s=0.0,
+                        t_env_s=0.0,
+                        t_data_s=round(t_data_s, 4),
+                        t_compute_s=round(t_compute_s, 4),
+                        t_return_s=0.0,
+                        t_total_s=round(t_total_s, 4),
+                        hardware={"cpus": os.cpu_count()},
+                        hw_profile="local",
+                        reused_session=False,
+                        upload_bytes=0,
+                    ),
+                    slice_digests=slice_digests,
+                    tier1_sweep_receipt=receipt,
+                    job_key=job_key,
+                    attempt_id=attempt_id,
+                    reused_cached_result=False,
+                    teardown_status="N/A",
+                    fallback_reason=fallback_reason,
+                )
+                _record_job_receipt(out_dir, res)
+                return res
+
+
+def _prepare_upload_parts(
+    local_path: Path,
+    remote_path: str,
+    tmp_root: Path,
+    chunk_bytes: int,
+) -> tuple[list[tuple[Path, str]], list[tuple[str, list[str], str, int]]]:
+    """Split large bundles into fixed-size upload parts with SHA-256 reassembly metadata."""
+    if chunk_bytes <= 0:
+        raise ValueError(f"CHUNK_BYTES_MUST_BE_POSITIVE:{chunk_bytes}")
+    total_bytes = local_path.stat().st_size
+    if total_bytes <= chunk_bytes:
+        return [(local_path, remote_path)], []
+
+    expected_sha256 = _sha256_file(local_path)
+    chunks_dir = tmp_root / "chunks"
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+    rel = remote_path.removeprefix("/content/").lstrip("/")
+    prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", rel).strip("_") or "upload"
+
+    upload_pairs: list[tuple[Path, str]] = []
+    part_remote_paths: list[str] = []
+    with local_path.open("rb") as src:
+        idx = 0
+        remaining = total_bytes
+        while remaining > 0:
+            part_limit = min(chunk_bytes, remaining)
+            part_name = f"{prefix}.part{idx:04d}"
+            part_local = chunks_dir / part_name
+            part_remote = f"/content/{part_name}"
+            with part_local.open("wb") as dst:
+                to_write = part_limit
+                while to_write > 0:
+                    buf = src.read(min(to_write, 1024 * 1024))
+                    if not buf:
+                        raise RuntimeError(f"UNEXPECTED_EOF:{local_path}")
+                    dst.write(buf)
+                    to_write -= len(buf)
+            upload_pairs.append((part_local, part_remote))
+            part_remote_paths.append(part_remote)
+            remaining -= part_limit
+            idx += 1
+
+    return upload_pairs, [(remote_path, part_remote_paths, expected_sha256, total_bytes)]
 
 
 def _build_remote_wrapper_script(
@@ -596,39 +986,33 @@ def _build_remote_wrapper_script(
     pip_packages: list[str],
     pool_mode: bool,
     manifests: dict[str, dict[str, Any]],
+    code_manifest: dict[str, Any] | None = None,
+    reassembly_specs: list[tuple[str, list[str], str, int]] | None = None,
+    detached: bool = False,
 ) -> str:
     """Return a self-contained Python script executed on the Colab kernel."""
+    code_mf = code_manifest or {"files": [], "command": list(command), "code_sha256": ""}
+    reasm = reassembly_specs or []
     return f"""
-import hashlib, importlib, json, os, shutil, subprocess, sys, tarfile, time
-from pathlib import Path
+import hashlib, importlib, importlib.metadata, json, os, shutil, subprocess, sys, tarfile, time
+from pathlib import Path, PurePosixPath
 
 JOB_ID = {job_id!r}
 COMMAND = {command!r}
 PIP_PACKAGES = {pip_packages!r}
 POOL_MODE = {pool_mode!r}
 MANIFESTS = {manifests!r}
+CODE_MANIFEST = {code_mf!r}
+REASSEMBLY_SPECS = {reasm!r}
+DETACHED = {detached!r}
 
 job_root = Path("/content/jobs") / JOB_ID
 code_root = job_root / "code"
 out_root = job_root / "out"
 cache_root = Path("/content/cache_slices")
-slices_root = cache_root if POOL_MODE else (job_root / "slices")
-for d in (job_root, code_root, out_root, slices_root):
+slices_root = (job_root / "active_slices") if POOL_MODE else (job_root / "slices")
+for d in (job_root, code_root, out_root, cache_root, slices_root):
     d.mkdir(parents=True, exist_ok=True)
-
-bundle_tar = Path(f"/content/job_{{JOB_ID}}.tar.gz")
-if bundle_tar.exists():
-    with tarfile.open(bundle_tar, "r:gz") as tf:
-        tf.extractall(job_root)
-
-staged_slices = job_root / "slices"
-if POOL_MODE and staged_slices.exists():
-    for ds_dir in staged_slices.iterdir():
-        if ds_dir.is_dir():
-            dest = cache_root / ds_dir.name
-            if dest.exists():
-                shutil.rmtree(dest)
-            shutil.copytree(ds_dir, dest)
 
 def _sha256(p):
     h = hashlib.sha256()
@@ -636,6 +1020,81 @@ def _sha256(p):
         for chunk in iter(lambda: f.read(1048576), b""):
             h.update(chunk)
     return h.hexdigest()
+
+for remote_path, part_paths, expected_sha, expected_bytes in REASSEMBLY_SPECS:
+    target = Path(remote_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    with target.open("wb") as out_f:
+        for pp in part_paths:
+            p_obj = Path(pp)
+            with p_obj.open("rb") as src_f:
+                while True:
+                    buf = src_f.read(1048576)
+                    if not buf:
+                        break
+                    out_f.write(buf)
+                    written += len(buf)
+    if written != expected_bytes or _sha256(target) != expected_sha:
+        target.unlink(missing_ok=True)
+        raise SystemExit(f"CHUNK_REASSEMBLY_MISMATCH:{{remote_path}}")
+    for pp in part_paths:
+        Path(pp).unlink(missing_ok=True)
+
+def _safe_extract(tar_p, dest_p):
+    dest_res = dest_p.resolve()
+    with tarfile.open(tar_p, "r:gz") as tf:
+        for m in tf.getmembers():
+            if not (m.isreg() or m.isdir()):
+                raise SystemExit(f"UNSAFE_TAR_MEMBER_TYPE:{{m.name}}")
+            px = PurePosixPath(m.name)
+            if px.is_absolute() or ".." in px.parts:
+                raise SystemExit(f"UNSAFE_TAR_MEMBER:{{m.name}}")
+            tgt = (dest_res / m.name).resolve()
+            if tgt != dest_res and not str(tgt).startswith(str(dest_res) + os.sep):
+                raise SystemExit(f"UNSAFE_TAR_MEMBER:{{m.name}}")
+        try:
+            tf.extractall(dest_res, filter="data")
+        except TypeError:
+            tf.extractall(dest_res)
+
+bundle_tar = Path(f"/content/job_{{JOB_ID}}.tar.gz")
+if bundle_tar.exists():
+    _safe_extract(bundle_tar, job_root)
+
+for entry in CODE_MANIFEST.get("files", []):
+    c_tgt = (code_root / entry["rel_path"]).resolve()
+    if not c_tgt.is_file() or _sha256(c_tgt) != entry["sha256"]:
+        raise SystemExit(f"CODE_DIGEST_MISMATCH:{{entry['rel_path']}}")
+
+staged_slices = job_root / "slices"
+if POOL_MODE:
+    if staged_slices.exists():
+        for ds_dir in staged_slices.iterdir():
+            if ds_dir.is_dir() and ds_dir.name in MANIFESTS:
+                sha = MANIFESTS[ds_dir.name]["slice_sha256"]
+                dest = cache_root / ds_dir.name / sha
+                if dest.exists():
+                    shutil.rmtree(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(ds_dir, dest)
+    for ds_id, mf in MANIFESTS.items():
+        cached_dir = cache_root / ds_id / mf["slice_sha256"]
+        link_dir = slices_root / ds_id
+        if link_dir.exists() or link_dir.is_symlink():
+            if link_dir.is_symlink():
+                link_dir.unlink()
+            else:
+                shutil.rmtree(link_dir)
+        link_dir.mkdir(parents=True, exist_ok=True)
+        for src_p in cached_dir.rglob("*"):
+            if src_p.is_file():
+                dst_p = link_dir / src_p.relative_to(cached_dir)
+                dst_p.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(src_p, dst_p)
+                except OSError:
+                    shutil.copy2(src_p, dst_p)
 
 for ds_id, mf in MANIFESTS.items():
     ds_root = slices_root / ds_id
@@ -656,11 +1115,22 @@ for ds_id, mf in MANIFESTS.items():
 t_env0 = time.monotonic()
 missing_pkgs = []
 for pkg in PIP_PACKAGES:
-    mod_name = pkg.split("==")[0].split(">=")[0].replace("-", "_")
-    try:
-        importlib.import_module(mod_name)
-    except ImportError:
-        missing_pkgs.append(pkg)
+    if "==" in pkg:
+        dist_name, req_ver = pkg.split("==", 1)
+        try:
+            if importlib.metadata.version(dist_name.strip()) != req_ver.strip():
+                missing_pkgs.append(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            missing_pkgs.append(pkg)
+    else:
+        dist_name = pkg.split(">=")[0].split("<=")[0].split("~=")[0].strip()
+        try:
+            importlib.metadata.version(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            try:
+                importlib.import_module(dist_name.replace("-", "_"))
+            except ImportError:
+                missing_pkgs.append(pkg)
 if missing_pkgs:
     subprocess.run(["uv", "pip", "install", "--system", *missing_pkgs], check=True)
 t_env_s = time.monotonic() - t_env0
@@ -670,32 +1140,104 @@ env["QUANT_SLICE_DIR"] = str(slices_root)
 env["QUANT_OUTPUT_DIR"] = str(out_root)
 cwd = str(code_root) if any(code_root.iterdir()) else str(job_root)
 
-t_comp0 = time.monotonic()
-proc = subprocess.run(COMMAND, cwd=cwd, env=env, capture_output=True, text=True)
-t_compute_s = time.monotonic() - t_comp0
+def _finalize_outputs(rc, t_comp_s):
+    mem_kb = 0
+    with open("/proc/meminfo", "r", encoding="utf-8") as mf_f:
+        for line in mf_f:
+            if line.startswith("MemTotal:"):
+                mem_kb = int(line.split()[1])
+                break
+    status = {{
+        "exit_code": int(rc),
+        "t_env_s": round(t_env_s, 4),
+        "t_compute_s": round(t_comp_s, 4),
+        "hardware": {{"cpus": os.cpu_count(), "mem_gib": round(mem_kb / 1024 / 1024, 2)}},
+    }}
+    (out_root / "_runner_status.json").write_text(json.dumps(status), encoding="utf-8")
+    out_entries = []
+    for p in sorted(out_root.rglob("*")):
+        if p.is_file() and p.name != "output_manifest.json":
+            rel = p.relative_to(out_root).as_posix()
+            out_entries.append({{"rel_path": rel, "sha256": _sha256(p), "size_bytes": p.stat().st_size}})
+    out_sha = hashlib.sha256(json.dumps(out_entries, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    (out_root / "output_manifest.json").write_text(
+        json.dumps({{"files": out_entries, "output_sha256": out_sha}}, indent=2), encoding="utf-8"
+    )
+    out_tar = Path(f"/content/out_{{JOB_ID}}.tar.gz")
+    with tarfile.open(out_tar, "w:gz") as tf:
+        tf.add(out_root, arcname=".")
+    if bundle_tar.exists():
+        bundle_tar.unlink()
+    (out_root / "run.rc").write_text(str(int(rc)), encoding="utf-8")
+    print("COLAB_RUNNER_STATUS:" + json.dumps(status))
 
-(out_root / "run.log").write_text((proc.stdout or "") + ("\\n" + proc.stderr if proc.stderr else ""), encoding="utf-8")
-mem_kb = 0
-with open("/proc/meminfo", "r", encoding="utf-8") as mf_f:
-    for line in mf_f:
-        if line.startswith("MemTotal:"):
-            mem_kb = int(line.split()[1])
-            break
-status = {{
-    "exit_code": proc.returncode,
-    "t_env_s": round(t_env_s, 4),
-    "t_compute_s": round(t_compute_s, 4),
-    "hardware": {{"cpus": os.cpu_count(), "mem_gib": round(mem_kb / 1024 / 1024, 2)}},
-}}
-(out_root / "_runner_status.json").write_text(json.dumps(status), encoding="utf-8")
-
-out_tar = Path(f"/content/out_{{JOB_ID}}.tar.gz")
-with tarfile.open(out_tar, "w:gz") as tf:
-    tf.add(out_root, arcname=".")
-if bundle_tar.exists():
-    bundle_tar.unlink()
-print("COLAB_RUNNER_STATUS:" + json.dumps(status))
+if DETACHED:
+    runner_py = job_root / "_detached_run.py"
+    runner_py.write_text(
+        "import hashlib, json, os, subprocess, tarfile, time\\n"
+        "from pathlib import Path\\n"
+        f"COMMAND = {{COMMAND!r}}\\n"
+        f"cwd = {{cwd!r}}\\n"
+        f"out_root = Path({{str(out_root)!r}})\\n"
+        f"bundle_tar = Path({{str(bundle_tar)!r}})\\n"
+        f"out_tar = Path('/content/out_' + {{JOB_ID!r}} + '.tar.gz')\\n"
+        f"t_env_s = {{t_env_s!r}}\\n"
+        "def _sha256(p):\\n"
+        "    h = hashlib.sha256()\\n"
+        "    with p.open('rb') as f:\\n"
+        "        for c in iter(lambda: f.read(1048576), b''): h.update(c)\\n"
+        "    return h.hexdigest()\\n"
+        "env = os.environ.copy()\\n"
+        f"env['QUANT_SLICE_DIR'] = {{str(slices_root)!r}}\\n"
+        f"env['QUANT_OUTPUT_DIR'] = {{str(out_root)!r}}\\n"
+        "t0 = time.monotonic()\\n"
+        "with (out_root / 'run.log').open('w', encoding='utf-8') as lf:\\n"
+        "    proc = subprocess.run(COMMAND, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)\\n"
+        "t_comp = time.monotonic() - t0\\n"
+        "mem_kb = 0\\n"
+        "with open('/proc/meminfo', 'r', encoding='utf-8') as mf_f:\\n"
+        "    for line in mf_f:\\n"
+        "        if line.startswith('MemTotal:'): mem_kb = int(line.split()[1]); break\\n"
+        "status = {{'exit_code': proc.returncode, 't_env_s': round(t_env_s, 4), 't_compute_s': round(t_comp, 4), 'hardware': {{'cpus': os.cpu_count(), 'mem_gib': round(mem_kb/1024/1024, 2)}}}}\\n"
+        "(out_root / '_runner_status.json').write_text(json.dumps(status), encoding='utf-8')\\n"
+        "out_entries = []\\n"
+        "for p in sorted(out_root.rglob('*')):\\n"
+        "    if p.is_file() and p.name not in ('output_manifest.json', 'run.rc'):\\n"
+        "        out_entries.append({{'rel_path': p.relative_to(out_root).as_posix(), 'sha256': _sha256(p), 'size_bytes': p.stat().st_size}})\\n"
+        "out_sha = hashlib.sha256(json.dumps(out_entries, sort_keys=True, separators=(',', ':')).encode()).hexdigest()\\n"
+        "(out_root / 'output_manifest.json').write_text(json.dumps({{'files': out_entries, 'output_sha256': out_sha}}, indent=2), encoding='utf-8')\\n"
+        "with tarfile.open(out_tar, 'w:gz') as tf: tf.add(out_root, arcname='.')\\n"
+        "if bundle_tar.exists(): bundle_tar.unlink()\\n"
+        "(out_root / 'run.rc').write_text(str(proc.returncode), encoding='utf-8')\\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, str(runner_py)],
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    print(f"COLAB_JOB_LAUNCHED:{{proc.pid}}")
+else:
+    t_comp0 = time.monotonic()
+    proc = subprocess.run(COMMAND, cwd=cwd, env=env, capture_output=True, text=True)
+    t_compute_s = time.monotonic() - t_comp0
+    (out_root / "run.log").write_text((proc.stdout or "") + ("\\n" + proc.stderr if proc.stderr else ""), encoding="utf-8")
+    _finalize_outputs(proc.returncode, t_compute_s)
 """.lstrip()
+
+
+def _parse_session_names(stdout: str) -> set[str]:
+    names: set[str] = set()
+    for line in (stdout or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("[colab]") or stripped.startswith("─"):
+            continue
+        first_tok = stripped.split()[0]
+        names.add(first_tok)
+    return names
 
 
 class ColabRunner:
@@ -722,18 +1264,20 @@ class ColabRunner:
         proc = self._run_cli(cfg_path, ["sessions"], timeout_s=30, check=False)
         if proc.returncode != 0:
             return False
-        return session in proc.stdout
+        return session in _parse_session_names(proc.stdout or "")
 
-    def _remote_cached_digests(self, cfg_path: Path, session: str, job_id: str) -> dict[str, str]:
+    def _remote_cached_digests(self, cfg_path: Path, session: str, job_id: str) -> dict[str, dict[str, str]]:
         probe = (
             "import json\nfrom pathlib import Path\n"
             "res = {}\n"
             "root = Path('/content/cache_slices')\n"
             "if root.exists():\n"
-            "  for d in root.iterdir():\n"
-            "    mf = d / 'slice_manifest.json'\n"
-            "    if mf.is_file():\n"
-            "      res[d.name] = json.loads(mf.read_text())['slice_sha256']\n"
+            "  for ds_dir in root.iterdir():\n"
+            "    if ds_dir.is_dir():\n"
+            "      for sha_dir in ds_dir.iterdir():\n"
+            "        mf = sha_dir / 'slice_manifest.json'\n"
+            "        if mf.is_file():\n"
+            "          res.setdefault(ds_dir.name, {})[json.loads(mf.read_text())['slice_sha256']] = str(sha_dir)\n"
             "print('CACHED_SLICES:' + json.dumps(res))\n"
         )
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
@@ -741,7 +1285,10 @@ class ColabRunner:
             probe_path = Path(f.name)
         try:
             proc = self._run_cli(
-                cfg_path, ["exec", "-s", session, "--timeout", "30", "-f", str(probe_path)], timeout_s=45, check=False
+                cfg_path,
+                ["exec", "-s", session, "--timeout", "30", "-f", str(probe_path)],
+                timeout_s=45,
+                check=False,
             )
         finally:
             probe_path.unlink(missing_ok=True)
@@ -750,9 +1297,77 @@ class ColabRunner:
                 return json.loads(line.split(":", 1)[1])
         return {}
 
-    def stop_session(self, session: str, cfg_path: Path | None = None) -> None:
-        resolved_cfg = cfg_path or (self.repo_root / ".workspace" / "colab_pools" / f"{_sanitize_name(session)}.json")
-        self._run_cli(resolved_cfg, ["stop", "-s", session], timeout_s=60, check=False)
+    def _poll_remote_job(
+        self,
+        cfg_path: Path,
+        session: str,
+        safe_job: str,
+        *,
+        timeout_s: int,
+        poll_interval_s: float = 5.0,
+        max_retries: int = 3,
+    ) -> int:
+        deadline = time.monotonic() + max(10, timeout_s)
+        consecutive_failures = 0
+        poll_py_content = (
+            "from pathlib import Path\n"
+            f"rc_p = Path('/content/jobs/{safe_job}/out/run.rc')\n"
+            f"tar_p = Path('/content/out_{safe_job}.tar.gz')\n"
+            "if rc_p.is_file() and tar_p.is_file():\n"
+            "    print('POLL_DONE:' + rc_p.read_text().strip())\n"
+            "else:\n"
+            "    print('POLL_RUNNING')\n"
+        )
+        while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"REMOTE_JOB_TIMED_OUT:{safe_job}")
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as pf:
+                pf.write(poll_py_content)
+                poll_path = Path(pf.name)
+            try:
+                proc = self._run_cli(
+                    cfg_path,
+                    ["exec", "-s", session, "--timeout", "30", "-f", str(poll_path)],
+                    timeout_s=45,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                proc = None
+            finally:
+                poll_path.unlink(missing_ok=True)
+
+            if proc is not None and proc.returncode == 0:
+                out = proc.stdout or ""
+                for line in out.splitlines():
+                    if line.startswith("POLL_DONE:"):
+                        return int(line.split(":", 1)[1].strip())
+                if "POLL_RUNNING" in out:
+                    consecutive_failures = 0
+                    time.sleep(min(poll_interval_s, max(0.05, deadline - time.monotonic())))
+                    continue
+
+            consecutive_failures += 1
+            if consecutive_failures > max_retries:
+                raise RuntimeError(f"REMOTE_POLL_FAILED:{safe_job}:retries={consecutive_failures}")
+            time.sleep(min(poll_interval_s, max(0.05, deadline - time.monotonic())))
+
+    def _stop_and_verify(self, cfg_path: Path, session: str) -> str:
+        stop_proc = self._run_cli(cfg_path, ["stop", "-s", session], timeout_s=60, check=False)
+        if stop_proc.returncode != 0:
+            return "UNCERTAIN"
+        if self._session_exists(cfg_path, session):
+            return "UNCERTAIN"
+        return "VERIFIED"
+
+    def stop_session(self, session: str, cfg_path: Path | None = None) -> str:
+        resolved_cfg = cfg_path or (
+            self.repo_root / ".workspace" / "colab_pools" / f"{_sanitize_name(session)}.json"
+        )
+        status = self._stop_and_verify(resolved_cfg, session)
+        meta_path = resolved_cfg.with_suffix(".meta.json")
+        if status == "VERIFIED":
+            meta_path.unlink(missing_ok=True)
+        return status
 
     def _build_bundle(
         self,
@@ -794,7 +1409,9 @@ class ColabRunner:
                     rel = entry["rel_path"]
                     src_file = src_root if src_root.is_file() else src_root / rel
                     tf.add(src_file, arcname=f"slices/{s.dataset_id}/{rel}")
-                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as mf_tmp:
+                with tempfile.NamedTemporaryFile(
+                    "w", suffix=".json", delete=False, encoding="utf-8"
+                ) as mf_tmp:
                     mf_tmp.write(json.dumps(mf, indent=2))
                     mf_tmp_path = Path(mf_tmp.name)
                 try:
@@ -808,120 +1425,302 @@ class ColabRunner:
         out_dir = Path(spec.output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         safe_job = _sanitize_name(spec.job_id)
+        attempt_id = f"att-{uuid.uuid4().hex[:12]}"
+        hw_prof = hw_profile(spec)
 
         with tempfile.TemporaryDirectory(prefix=f"ql-colab-{safe_job}-") as tmp_str:
             tmp = Path(tmp_str)
-            resolved_slices, snap_meta = _resolve_job_context(spec, self.repo_root, work_dir=tmp)
+            resolved_slices, snap_meta = _resolve_job_context(
+                spec, self.repo_root, work_dir=tmp, backend="colab"
+            )
             effective_spec = dataclasses.replace(spec, dataset_slices=resolved_slices)
-            if spec.session_pool:
-                pool_dir = self.repo_root / ".workspace" / "colab_pools"
-                pool_dir.mkdir(parents=True, exist_ok=True)
-                cfg_path = pool_dir / f"{_sanitize_name(spec.session_pool)}.json"
-                session = f"ql-pool-{_sanitize_name(spec.session_pool)}"
-            else:
-                cfg_path = tmp / "sessions.json"
-                session = f"ql-{safe_job}-{uuid.uuid4().hex[:6]}"
+            code_manifest, code_sha256 = _build_code_manifest(
+                self.repo_root, spec.code_paths, spec.command
+            )
+            pre_digests = {
+                s.dataset_id: build_slice_manifest(s)["slice_sha256"]
+                for s in effective_spec.dataset_slices
+            }
+            job_key = _compute_job_key(
+                spec=spec,
+                backend="colab",
+                code_sha256=code_sha256,
+                slice_digests=pre_digests,
+                snapshot_meta=snap_meta,
+            )
 
-            t_start0 = time.monotonic()
-            reused = bool(spec.session_pool and self._session_exists(cfg_path, session))
-            if not reused:
-                new_args = ["new", "-s", session]
-                if spec.gpu:
-                    new_args.extend(["--gpu", spec.gpu])
-                if spec.high_mem:
-                    new_args.append("--high-mem")
-                self._run_cli(cfg_path, new_args, timeout_s=180)
-            t_startup_s = time.monotonic() - t_start0
-
-            try:
-                t_data0 = time.monotonic()
-                cached = self._remote_cached_digests(cfg_path, session, spec.job_id) if reused else {}
-                slices_to_pack: list[DatasetSliceSpec] = []
-                for s in effective_spec.dataset_slices:
-                    mf = build_slice_manifest(s)
-                    if cached.get(s.dataset_id) != mf["slice_sha256"]:
-                        slices_to_pack.append(s)
-
-                bundle_path = tmp / f"job_{safe_job}.tar.gz"
-                all_manifests, slice_digests = self._build_bundle(effective_spec, slices_to_pack, bundle_path)
-                remote_bundle = f"/content/job_{safe_job}.tar.gz"
-                self._run_cli(cfg_path, ["upload", "-s", session, str(bundle_path), remote_bundle], timeout_s=180)
-                t_data_s = time.monotonic() - t_data0
-
-                wrapper_path = tmp / f"exec_{safe_job}.py"
-                wrapper_path.write_text(
-                    _build_remote_wrapper_script(
-                        job_id=safe_job,
-                        command=spec.command,
-                        pip_packages=spec.pip_packages,
-                        pool_mode=bool(spec.session_pool),
-                        manifests=all_manifests,
-                    ),
-                    encoding="utf-8",
-                )
-                exec_proc = self._run_cli(
-                    cfg_path,
-                    ["exec", "-s", session, "--timeout", str(max(30, spec.timeout_s)), "-f", str(wrapper_path)],
-                    timeout_s=spec.timeout_s + 60,
-                )
-
-                t_ret0 = time.monotonic()
-                out_tar = tmp / f"out_{safe_job}.tar.gz"
-                self._run_cli(
-                    cfg_path,
-                    ["download", "-s", session, f"/content/out_{safe_job}.tar.gz", str(out_tar)],
-                    timeout_s=180,
-                )
-                _safe_extract_tar(out_tar, out_dir)
-                t_return_s = time.monotonic() - t_ret0
+            with _file_lock(out_dir / f".lock-{job_key[:16]}"):
+                cached_res = _try_load_cached_result(spec, out_dir, job_key)
+                if cached_res is not None:
+                    return cached_res
 
                 if spec.session_pool:
-                    clean_py = tmp / "clean.py"
-                    clean_py.write_text(
-                        f"import shutil\nfrom pathlib import Path\n"
-                        f"shutil.rmtree('/content/jobs/{safe_job}', ignore_errors=True)\n"
-                        f"Path('/content/out_{safe_job}.tar.gz').unlink(missing_ok=True)\n",
-                        encoding="utf-8",
+                    pool_dir = self.repo_root / ".workspace" / "colab_pools"
+                    pool_dir.mkdir(parents=True, exist_ok=True)
+                    pool_slug = _sanitize_name(spec.session_pool)
+                    session = f"ql-pool-{pool_slug}-{hw_prof}"
+                    cfg_path = pool_dir / f"{session}.json"
+                    meta_path = pool_dir / f"{session}.meta.json"
+                    pool_lock_path = pool_dir / f"{session}.lock"
+                else:
+                    cfg_path = tmp / "sessions.json"
+                    session = f"ql-{safe_job}-{uuid.uuid4().hex[:6]}"
+                    meta_path = None
+                    pool_lock_path = tmp / "ephemeral.lock"
+
+                teardown_status = "N/A"
+                upload_bytes = 0
+                reused = False
+                remote_started = False
+
+                try:
+                    with _file_lock(pool_lock_path):
+                        t_start0 = time.monotonic()
+                        if spec.session_pool and self._session_exists(cfg_path, session):
+                            now = time.time()
+                            expired = False
+                            if meta_path and meta_path.is_file():
+                                pmeta = json.loads(meta_path.read_text(encoding="utf-8"))
+                                if (now - float(pmeta.get("created_at", now))) > spec.pool_ttl_s:
+                                    expired = True
+                                if (now - float(pmeta.get("last_used_at", now))) > spec.pool_idle_ttl_s:
+                                    expired = True
+                                if pmeta.get("hw_profile") != hw_prof:
+                                    expired = True
+                            if expired:
+                                self._stop_and_verify(cfg_path, session)
+                            else:
+                                reused = True
+
+                        try:
+                            if not reused:
+                                new_args = ["new", "-s", session]
+                                if spec.gpu:
+                                    new_args.extend(["--gpu", spec.gpu])
+                                if spec.high_mem:
+                                    new_args.append("--high-mem")
+                                self._run_cli(cfg_path, new_args, timeout_s=180)
+                                if meta_path is not None:
+                                    _atomic_write_json(
+                                        meta_path,
+                                        {
+                                            "session": session,
+                                            "hw_profile": hw_prof,
+                                            "created_at": time.time(),
+                                            "last_used_at": time.time(),
+                                        },
+                                    )
+                            t_startup_s = time.monotonic() - t_start0
+                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
+                            if spec.fallback_to_local and not remote_started:
+                                return LocalRunner(self.repo_root).run(
+                                    spec, fallback_reason=f"colab_alloc_failed:{type(exc).__name__}"
+                                )
+                            raise
+
+                        t_data0 = time.monotonic()
+                        cached_slices = (
+                            self._remote_cached_digests(cfg_path, session, spec.job_id)
+                            if reused
+                            else {}
+                        )
+                        slices_to_pack: list[DatasetSliceSpec] = []
+                        for s in effective_spec.dataset_slices:
+                            dig = pre_digests[s.dataset_id]
+                            if dig not in cached_slices.get(s.dataset_id, {}):
+                                slices_to_pack.append(s)
+
+                        bundle_path = tmp / f"job_{safe_job}.tar.gz"
+                        all_manifests, slice_digests = self._build_bundle(
+                            effective_spec, slices_to_pack, bundle_path
+                        )
+                        remote_bundle = f"/content/job_{safe_job}.tar.gz"
+                        upload_pairs, reassembly_specs = _prepare_upload_parts(
+                            bundle_path,
+                            remote_bundle,
+                            tmp,
+                            spec.upload_chunk_mb * 1024 * 1024,
+                        )
+                        for local_p, remote_p in upload_pairs:
+                            upload_bytes += local_p.stat().st_size
+                            self._run_cli(
+                                cfg_path,
+                                ["upload", "-s", session, str(local_p), remote_p],
+                                timeout_s=180,
+                            )
+                        t_data_s = time.monotonic() - t_data0
+
+                        wrapper_path = tmp / f"exec_{safe_job}.py"
+                        wrapper_path.write_text(
+                            _build_remote_wrapper_script(
+                                job_id=safe_job,
+                                command=spec.command,
+                                pip_packages=spec.pip_packages,
+                                pool_mode=bool(spec.session_pool),
+                                manifests=all_manifests,
+                                code_manifest=code_manifest,
+                                reassembly_specs=reassembly_specs,
+                                detached=spec.detached,
+                            ),
+                            encoding="utf-8",
+                        )
+                        remote_started = True
+                        exec_proc = self._run_cli(
+                            cfg_path,
+                            [
+                                "exec",
+                                "-s",
+                                session,
+                                "--timeout",
+                                str(max(30, spec.timeout_s)),
+                                "-f",
+                                str(wrapper_path),
+                            ],
+                            timeout_s=spec.timeout_s + 60,
+                        )
+                        if spec.detached:
+                            self._poll_remote_job(
+                                cfg_path,
+                                session,
+                                safe_job,
+                                timeout_s=spec.timeout_s,
+                            )
+
+                        t_ret0 = time.monotonic()
+                        out_tar = tmp / f"out_{safe_job}.tar.gz"
+                        self._run_cli(
+                            cfg_path,
+                            ["download", "-s", session, f"/content/out_{safe_job}.tar.gz", str(out_tar)],
+                            timeout_s=180,
+                        )
+                        staging_dir = out_dir / f".staging-{attempt_id}"
+                        staging_dir.mkdir(parents=True, exist_ok=True)
+                        try:
+                            _safe_extract_tar(out_tar, staging_dir)
+                            _verify_output_manifest(staging_dir)
+                            for item in staging_dir.rglob("*"):
+                                if item.is_file():
+                                    rel = item.relative_to(staging_dir)
+                                    dest_file = out_dir / rel
+                                    dest_file.parent.mkdir(parents=True, exist_ok=True)
+                                    os.replace(item, dest_file)
+                        finally:
+                            shutil.rmtree(staging_dir, ignore_errors=True)
+                        t_return_s = time.monotonic() - t_ret0
+
+                        if spec.session_pool:
+                            if meta_path and meta_path.is_file():
+                                pmeta = json.loads(meta_path.read_text(encoding="utf-8"))
+                                pmeta["last_used_at"] = time.time()
+                                _atomic_write_json(meta_path, pmeta)
+                            clean_py = tmp / "clean.py"
+                            clean_py.write_text(
+                                f"import shutil\nfrom pathlib import Path\n"
+                                f"shutil.rmtree('/content/jobs/{safe_job}', ignore_errors=True)\n"
+                                f"Path('/content/out_{safe_job}.tar.gz').unlink(missing_ok=True)\n",
+                                encoding="utf-8",
+                            )
+                            self._run_cli(
+                                cfg_path, ["exec", "-s", session, "-f", str(clean_py)], timeout_s=30, check=False
+                            )
+                            teardown_status = "POOLED_RETAINED"
+                except BaseException as exc:
+                    _atomic_write_json(
+                        out_dir / f"_job_state_{job_key[:16]}.json",
+                        {
+                            "job_id": spec.job_id,
+                            "job_key": job_key,
+                            "attempt_id": attempt_id,
+                            "status": "INTERRUPTED",
+                            "error": f"{type(exc).__name__}:{exc}",
+                            "updated_at": time.time(),
+                        },
                     )
-                    self._run_cli(cfg_path, ["exec", "-s", session, "-f", str(clean_py)], timeout_s=30, check=False)
-            finally:
-                if not spec.session_pool:
-                    self._run_cli(cfg_path, ["stop", "-s", session], timeout_s=60, check=False)
+                    raise
+                finally:
+                    if not spec.session_pool:
+                        teardown_status = self._stop_and_verify(cfg_path, session)
+                        if teardown_status == "UNCERTAIN" and sys.exc_info()[0] is None:
+                            raise RuntimeError(f"COLAB_TEARDOWN_UNCERTAIN:{session}")
 
-        status_file = out_dir / "_runner_status.json"
-        if status_file.is_file():
-            status = json.loads(status_file.read_text(encoding="utf-8"))
-        else:
-            status = {"exit_code": exec_proc.returncode, "t_env_s": 0.0, "t_compute_s": 0.0, "hardware": {}}
+                status_file = out_dir / "_runner_status.json"
+                if status_file.is_file():
+                    status = json.loads(status_file.read_text(encoding="utf-8"))
+                else:
+                    status = {
+                        "exit_code": exec_proc.returncode,
+                        "t_env_s": 0.0,
+                        "t_compute_s": 0.0,
+                        "hardware": {},
+                    }
 
-        receipt = _emit_tier1_sweep_receipt(
-            spec=spec,
-            backend="colab",
-            out_dir=out_dir,
-            slice_digests=slice_digests,
-            exit_code=int(status["exit_code"]),
-            repo_root=self.repo_root,
-            snapshot_meta=snap_meta,
-        )
-        t_total_s = time.monotonic() - t0
-        return RunResult(
-            job_id=spec.job_id,
-            backend="colab",
-            exit_code=int(status["exit_code"]),
-            output_dir=str(out_dir),
-            telemetry=RunTelemetry(
-                backend="colab",
-                t_startup_s=round(t_startup_s, 4),
-                t_env_s=float(status.get("t_env_s", 0.0)),
-                t_data_s=round(t_data_s, 4),
-                t_compute_s=float(status.get("t_compute_s", 0.0)),
-                t_return_s=round(t_return_s, 4),
-                t_total_s=round(t_total_s, 4),
-                hardware=dict(status.get("hardware", {})),
-            ),
-            slice_digests=slice_digests,
-            tier1_sweep_receipt=receipt,
-        )
+                receipt = _emit_tier1_sweep_receipt(
+                    spec=spec,
+                    backend="colab",
+                    out_dir=out_dir,
+                    slice_digests=slice_digests,
+                    code_sha256=code_sha256,
+                    job_key=job_key,
+                    attempt_id=attempt_id,
+                    exit_code=int(status["exit_code"]),
+                    repo_root=self.repo_root,
+                    snapshot_meta=snap_meta,
+                    teardown_status=teardown_status,
+                )
+                t_total_s = time.monotonic() - t0
+                res = RunResult(
+                    job_id=spec.job_id,
+                    backend="colab",
+                    exit_code=int(status["exit_code"]),
+                    output_dir=str(out_dir),
+                    telemetry=RunTelemetry(
+                        backend="colab",
+                        t_startup_s=round(t_startup_s, 4),
+                        t_env_s=float(status.get("t_env_s", 0.0)),
+                        t_data_s=round(t_data_s, 4),
+                        t_compute_s=float(status.get("t_compute_s", 0.0)),
+                        t_return_s=round(t_return_s, 4),
+                        t_total_s=round(t_total_s, 4),
+                        hardware=dict(status.get("hardware", {})),
+                        hw_profile=hw_prof,
+                        reused_session=reused,
+                        upload_bytes=upload_bytes,
+                    ),
+                    slice_digests=slice_digests,
+                    tier1_sweep_receipt=receipt,
+                    job_key=job_key,
+                    attempt_id=attempt_id,
+                    reused_cached_result=False,
+                    teardown_status=teardown_status,
+                )
+                _record_job_receipt(out_dir, res)
+                return res
+
+
+def run_batch(
+    specs: list[JobSpec],
+    *,
+    backend: str = DEFAULT_BACKEND,
+    repo_root: Path | None = None,
+    stop_pools: bool = True,
+) -> list[RunResult]:
+    """Execute a list of JobSpecs and optionally tear down any pooled sessions afterward."""
+    root = (repo_root or Path.cwd()).resolve()
+    runner: LocalRunner | ColabRunner = (
+        LocalRunner(repo_root=root) if backend == "local" else ColabRunner(repo_root=root)
+    )
+    results: list[RunResult] = []
+    pools_used: set[str] = set()
+    try:
+        for sp in specs:
+            if backend == "colab" and sp.session_pool:
+                pools_used.add(f"ql-pool-{_sanitize_name(sp.session_pool)}-{hw_profile(sp)}")
+            results.append(runner.run(sp))
+    finally:
+        if stop_pools and isinstance(runner, ColabRunner):
+            for sess in sorted(pools_used):
+                runner.stop_session(sess)
+    return results
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -938,20 +1737,34 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional Warden registry.db path to persist tier1_sweep_receipt under mutation_lease.",
     )
 
+    batch_p = sub.add_parser("batch", help="Execute a JSON list of JobSpecs sharing pools")
+    batch_p.add_argument("--backend", choices=("local", "colab"), default=DEFAULT_BACKEND)
+    batch_p.add_argument("--spec", type=Path, required=True)
+    batch_p.add_argument("--keep-pools", action="store_true")
+
     stop_p = sub.add_parser("stop", help="Stop a pooled Colab session")
     stop_p.add_argument("--session", required=True)
     stop_p.add_argument("--config", type=Path, default=None)
 
     args = parser.parse_args(argv)
     if args.action == "stop":
-        ColabRunner().stop_session(args.session, cfg_path=args.config)
-        print(json.dumps({"stopped": args.session}))
-        return 0
+        status = ColabRunner().stop_session(args.session, cfg_path=args.config)
+        print(json.dumps({"stopped": args.session, "teardown_status": status}))
+        return 0 if status == "VERIFIED" else 1
+
+    if args.action == "batch":
+        raw_list = json.loads(args.spec.read_text(encoding="utf-8"))
+        specs = [JobSpec.from_dict(item) for item in raw_list]
+        res_list = run_batch(specs, backend=args.backend, stop_pools=not args.keep_pools)
+        print(json.dumps([r.to_dict() for r in res_list], indent=2))
+        return 0 if all(r.exit_code == 0 for r in res_list) else 1
 
     spec = JobSpec.from_json(args.spec)
     if args.record_db is not None and not spec.registry_db:
         spec = dataclasses.replace(spec, registry_db=str(args.record_db))
-    runner: LocalRunner | ColabRunner = LocalRunner() if args.backend == "local" else ColabRunner()
+    runner: LocalRunner | ColabRunner = (
+        LocalRunner() if args.backend == "local" else ColabRunner()
+    )
     result = runner.run(spec)
     print(json.dumps(result.to_dict(), indent=2))
     return 0 if result.exit_code == 0 else result.exit_code

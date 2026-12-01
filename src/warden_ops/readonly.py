@@ -417,3 +417,98 @@ class ReadOnlyResearchRegistry(ResearchRegistry):
         """Row counts of the three ledger tables an inventory reports."""
         return {table: self._count(f"SELECT COUNT(*) FROM {table}", ())
                 for table in ("hypotheses", "trials", "selection_attempts")}
+
+    def read_research_context(self, *, hypothesis_id: str | None = None, limit: int = 10) -> dict:
+        """Read-only native intent, candidate admissions/bindings, and Tier-1 sweep debt."""
+        intents: list[dict] = []
+        candidates: list[dict] = []
+        bindings: list[dict] = []
+        tier1_sweeps: list[dict] = []
+        missing_tables: list[str] = []
+        bound = max(1, min(int(limit), 50))
+        with self._connect() as conn:
+            try:
+                if hypothesis_id:
+                    rows = conn.execute(
+                        "SELECT hypothesis_id, intent_sha256, approved_by, approved_at "
+                        "FROM research_intents WHERE hypothesis_id=? LIMIT ?",
+                        (hypothesis_id, bound),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT hypothesis_id, intent_sha256, approved_by, approved_at "
+                        "FROM research_intents ORDER BY approved_at DESC LIMIT ?",
+                        (bound,),
+                    ).fetchall()
+                intents = [dict(r) for r in rows]
+            except sqlite3.Error:
+                missing_tables.append("research_intents")
+
+            try:
+                if hypothesis_id:
+                    rows = conn.execute(
+                        "SELECT candidate_id, hypothesis_id, contract_id, strategy_module, "
+                        "code_content_sha256, created_at FROM candidate_admissions "
+                        "WHERE hypothesis_id=? ORDER BY created_at DESC LIMIT ?",
+                        (hypothesis_id, bound),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT candidate_id, hypothesis_id, contract_id, strategy_module, "
+                        "code_content_sha256, created_at FROM candidate_admissions "
+                        "ORDER BY created_at DESC LIMIT ?",
+                        (bound,),
+                    ).fetchall()
+                candidates = [dict(r) for r in rows]
+            except sqlite3.Error:
+                missing_tables.append("candidate_admissions")
+
+            try:
+                if candidates:
+                    cids = tuple(c["candidate_id"] for c in candidates)
+                    marks = ",".join("?" * len(cids))
+                    rows = conn.execute(
+                        "SELECT candidate_id, intent_sha256, review_id, binding_sha256 "
+                        f"FROM candidate_intent_bindings WHERE candidate_id IN ({marks})",
+                        cids,
+                    ).fetchall()
+                elif not hypothesis_id:
+                    rows = conn.execute(
+                        "SELECT candidate_id, intent_sha256, review_id, binding_sha256 "
+                        "FROM candidate_intent_bindings LIMIT ?",
+                        (bound,),
+                    ).fetchall()
+                else:
+                    rows = []
+                bindings = [dict(r) for r in rows]
+            except sqlite3.Error:
+                missing_tables.append("candidate_intent_bindings")
+
+            try:
+                contract_ids = sorted({c["contract_id"] for c in candidates if c.get("contract_id")})
+                if hypothesis_id and contract_ids:
+                    marks = ",".join("?" * len(contract_ids))
+                    rows = conn.execute(
+                        "SELECT sweep_id, selection_group_id, contract_id, n_cells, k_eff_tier1, "
+                        "code_sha256, dataset_sha256, created_at FROM tier1_sweeps "
+                        f"WHERE contract_id IN ({marks}) ORDER BY created_at DESC LIMIT ?",
+                        (*contract_ids, bound),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT sweep_id, selection_group_id, contract_id, n_cells, k_eff_tier1, "
+                        "code_sha256, dataset_sha256, created_at FROM tier1_sweeps "
+                        "ORDER BY created_at DESC LIMIT ?",
+                        (bound,),
+                    ).fetchall()
+                tier1_sweeps = [dict(r) for r in rows]
+            except sqlite3.Error:
+                missing_tables.append("tier1_sweeps")
+
+        return {
+            "intents": intents,
+            "candidates": candidates,
+            "bindings": bindings,
+            "tier1_sweeps": tier1_sweeps,
+            "missing_tables": missing_tables,
+        }

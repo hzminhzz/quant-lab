@@ -41,6 +41,7 @@ from warden.compile import (
     CompileRefused,
     CompileWriteOnce,
     compile_data_requirement,
+    verify_training_requirement,
 )
 
 START = datetime(2021, 1, 1, tzinfo=UTC)
@@ -76,6 +77,7 @@ asset_classes:
     max_gross_leverage: 3.0
     selection_groups:
       intraday: TEST_CRYPTO_INTRADAY
+      daily: TEST_CRYPTO_DAILY
 """
 
 
@@ -690,6 +692,110 @@ def test_explicit_native_hourly_crypto_preserves_bar_and_volume(tmp_path, monkey
     assert bars["close"].head(24).to_list() == original["close"].to_list()
     manifest = json.loads((repo / artifact.manifest_path).read_text())
     assert manifest["sandbox"]["resampling"]["source_frequency"] == "1h"
+
+
+@pytest.mark.parametrize("frequency, hours", [("4h", 4), ("12h", 12), ("1d", 24)])
+def test_native_hourly_crypto_aggregates_complete_utc_buckets(tmp_path, monkeypatch, frequency, hours):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lake = _lake(tmp_path / "lake", symbols=("BTCUSDT",), asset_class="crypto_perps",
+                 cadence="hourly", per_day=24)
+    key = "crypto_futures_ohlcv_hourly_HYPERLIQUID_BTCUSDT_PERP"
+    for path in (lake / key).rglob("part-0.parquet"):
+        frame = pl.read_parquet(path)
+        frame.with_columns((pl.lit(frame["timestamp"].min()) +
+                            pl.duration(hours=pl.int_range(0, pl.len()))).alias("timestamp")).write_parquet(path)
+    commit_fixture(lake)
+    _policy(repo, monkeypatch)
+    artifact = _compile(repo, lake, _requirement(asset_class="crypto_perps", symbols=["BTCUSDT"],
+                                                  source_frequency="1h", frequency=frequency))
+    bars = pl.read_parquet(repo / artifact.parquet_path).sort("timestamp")
+    original = pl.read_parquet(lake / key / "year=2021/month=01/day=01/part-0.parquet").head(hours)
+    first = bars.row(0, named=True)
+    assert bars.height == 72 // hours
+    assert bars["observed_sub_bars"].to_list() == [hours] * bars.height
+    assert first["open"] == original["open"][0]
+    assert first["close"] == original["close"][-1]
+    assert first["high"] == original["high"].max()
+    assert first["low"] == original["low"].min()
+    assert first["volume"] == original["volume"].sum()
+    manifest = json.loads((repo / artifact.manifest_path).read_text())
+    assert manifest["sandbox"]["resampling"]["source_frequency"] == "1h"
+    assert manifest["sandbox"]["resampling"]["min_sub_bars"] == hours
+
+
+@pytest.mark.parametrize("defect", ["off_grid", "missing_hour", "duplicate"])
+def test_native_hourly_crypto_rejects_defective_source_grid(tmp_path, monkeypatch, defect):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lake = _lake(tmp_path / "lake", symbols=("BTCUSDT",), asset_class="crypto_perps",
+                 cadence="hourly", per_day=24)
+    key = "crypto_futures_ohlcv_hourly_HYPERLIQUID_BTCUSDT_PERP"
+    for path in (lake / key).rglob("part-0.parquet"):
+        frame = pl.read_parquet(path)
+        frame.with_columns((pl.lit(frame["timestamp"].min()) +
+                            pl.duration(hours=pl.int_range(0, pl.len()))).alias("timestamp")).write_parquet(path)
+    path = lake / key / "year=2021/month=01/day=01/part-0.parquet"
+    frame = pl.read_parquet(path)
+    if defect == "off_grid":
+        frame = frame.with_columns(pl.when(pl.int_range(0, pl.len()) == 5)
+                                   .then(pl.col("timestamp") + pl.duration(minutes=1))
+                                   .otherwise(pl.col("timestamp")).alias("timestamp"))
+    elif defect == "missing_hour":
+        frame = frame.filter(pl.int_range(0, pl.len()) != 5)
+    else:
+        frame = pl.concat([frame, frame.head(1)])
+    frame.write_parquet(path)
+    commit_fixture(lake)
+    _policy(repo, monkeypatch)
+    from warden_evidence.dataset_builder.quality import QualityGateError
+    with pytest.raises(QualityGateError, match="source grid|coverage|duplicated"):
+        _compile(repo, lake, _requirement(asset_class="crypto_perps", symbols=["BTCUSDT"],
+                                          source_frequency="1h", frequency="1d"))
+
+
+def test_explicit_spot_metal_proxy_uses_commodities_policy_and_preserves_quote_volume(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lake = _lake(tmp_path / "lake", symbols=("XAUUSD",), cadence="daily", per_day=1)
+    catalog_path = lake / ".catalog/research-dataset-catalog.json"
+    catalog = json.loads(catalog_path.read_text())
+    catalog["entries"][0].update(asset_class="metals", instrument_semantics="spot_metal_proxy")
+    catalog_path.write_text(json.dumps(catalog))
+    commit_fixture(lake)
+    _policy(repo, monkeypatch, POLICY.replace("  fx:", "  commodities:"))
+    requirement = _requirement(asset_class="commodities", symbols=["XAUUSD"], frequency="1d",
+                               instrument_semantics="spot_metal_proxy")
+    artifact = _compile(repo, lake, requirement)
+    manifest = json.loads((repo / artifact.manifest_path).read_text())
+    assert manifest["sandbox"]["volume_semantics"] == "provider_quote_units"
+    assert manifest["sandbox"]["resampling"]["enabled"] is False
+    with pytest.raises(CompileGap):
+        _compile(repo, lake, {**requirement, "instrument_semantics": "individual_futures"})
+
+
+def test_training_verification_reads_only_whole_train_partitions(workspace, monkeypatch):
+    repo, lake = workspace
+    from warden.market_data import read_parquet_bytes
+    from warden_evidence.dataset_builder.containment import LocalRawFileSystem
+
+    original = LocalRawFileSystem.read_bytes
+    opened = []
+    def read(self, path):
+        if str(path).endswith(".parquet"):
+            assert "day=01" in str(path), path
+            opened.append(str(path))
+        return original(self, path)
+    monkeypatch.setattr(LocalRawFileSystem, "read_bytes", read)
+    before = _tree(repo)
+    proof = verify_training_requirement(_requirement(), repo_root=repo, lake_root=lake,
+                                        parquet_reader=read_parquet_bytes)
+    assert opened and proof["compiled"] and proof["scratch_only"]
+    assert not proof["qualification_eligible"]
+    assert proof["receipt"]["rows"] == 24
+    assert proof["train_cutoff"] == "2021-01-02T00:00:00+00:00"
+    assert _tree(repo) == before
+    assert all("day=01" in item["path"] for item in proof["receipt"]["manifest"]["raw_inputs"])
 
 
 def test_the_next_bucket_never_leaks_into_a_bar(tmp_path, monkeypatch) -> None:

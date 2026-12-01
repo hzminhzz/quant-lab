@@ -413,6 +413,51 @@ def snap_settlement_hours(
     return snapped, worst / 1_000_000.0
 
 
+def exact_funding_cashflows(settlements: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
+    """Native Engine events from exchange settlement marks, not rolling features.
+
+    The current Engine settles before fills at a feed timestamp. An event that
+    cannot be represented at its exact timestamp must refuse, rather than
+    moving cashflows to a different position or silently changing frequency.
+    """
+    required = {"asset", "timestamp", "funding_rate", "mark_price", "funding_interval_hours"}
+    if not required <= set(settlements.columns):
+        raise AdapterError(f"funding ledger missing columns: {sorted(required - set(settlements.columns))}")
+    if settlements.is_empty():
+        raise AdapterError("funding ledger contains no exchange settlement events")
+    timestamp_type = settlements.schema["timestamp"]
+    if not isinstance(timestamp_type, pl.Datetime) or timestamp_type.time_zone != "UTC":
+        raise AdapterError("funding settlement timestamp must be timezone-aware UTC")
+    if settlements.select(pl.any_horizontal(
+        pl.col("asset").is_null(), pl.col("timestamp").is_null(),
+        pl.col("funding_rate").is_null(), ~pl.col("funding_rate").is_finite(),
+        pl.col("mark_price").is_null(), ~pl.col("mark_price").is_finite(),
+        pl.col("mark_price") <= 0, pl.col("funding_interval_hours").is_null(),
+        ~pl.col("funding_interval_hours").is_in([1, 2, 4, 8]),
+    ).sum()).item():
+        raise AdapterError("funding ledger has missing/invalid exchange rate, settlement mark, timestamp or interval")
+    if settlements.select(pl.struct("asset", "timestamp").is_duplicated().any()).item():
+        raise AdapterError("duplicate exchange settlement event")
+    grid = bars.select("asset", "timestamp").unique()
+    grid_type = grid.schema["timestamp"]
+    if not isinstance(grid_type, pl.Datetime) or grid_type.time_zone != "UTC":
+        raise AdapterError("funding feed timestamp must be timezone-aware UTC")
+    events = settlements.select("asset", "timestamp",
+                                (pl.col("funding_rate") * pl.col("mark_price")).alias("amount_per_unit"))
+    # Check precision before casting to the feed's unit; never truncate jitter.
+    exact_type = pl.Datetime("ns", "UTC")
+    if events.with_columns(pl.col("timestamp").cast(exact_type)).join(
+        grid.with_columns(pl.col("timestamp").cast(exact_type)),
+        on=["asset", "timestamp"], how="anti",
+    ).height:
+        raise AdapterError("exchange settlement events do not align with exact feed timestamps")
+    events = events.with_columns(pl.col("timestamp").cast(grid_type))
+    from ml4t.backtest.funding import index_funding_events
+
+    index_funding_events(events, grid["timestamp"].unique().to_list(), set(grid["asset"].to_list()))
+    return events.sort("timestamp", "asset")
+
+
 def aggregate_funding_forward(
     settlements: pl.DataFrame, bars: pl.DataFrame, *, window_hours: int
 ) -> tuple[pl.DataFrame, dict[str, int]]:

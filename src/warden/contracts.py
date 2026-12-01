@@ -53,6 +53,7 @@ FREQUENCY_BAR_DURATION: dict[str, timedelta] = {
     "30m": timedelta(minutes=30),
     "1h": timedelta(hours=1),
     "4h": timedelta(hours=4),
+    "12h": timedelta(hours=12),
     "1d": timedelta(days=1),
 }
 

@@ -1023,6 +1023,7 @@ def cmd_data_compile(args: argparse.Namespace, runner: Any) -> int:
         CompileRefused,
         CompileWriteOnce,
         compile_data_requirement,
+        verify_training_requirement,
     )
     from warden.market_data import read_parquet_bytes
     from warden.resolve import RequirementSourceError
@@ -1030,7 +1031,9 @@ def cmd_data_compile(args: argparse.Namespace, runner: Any) -> int:
     repo_root = Path(runner.repo_root)
     try:
         overrides = _override_pairs(getattr(args, "override", None))
-        artifact = compile_data_requirement(
+        training_only = bool(getattr(args, 'training_only', False))
+        compile_fn = verify_training_requirement if training_only else compile_data_requirement
+        artifact = compile_fn(
             args.requirement,
             repo_root=repo_root,
             lake_root=getattr(args, "lake_root", None),
@@ -1062,6 +1065,14 @@ def cmd_data_compile(args: argparse.Namespace, runner: Any) -> int:
         print(f"Data compile failed (input): {exc}", file=sys.stderr)
         print("WARDEN_DATA_COMPILE_FAILED", file=sys.stderr)
         return 2
+    if training_only:
+        assert isinstance(artifact, dict)
+        if args.json:
+            print(json.dumps(envelope(True, artifact, "warden.data-compile", "allow")))
+        else:
+            print(f"Training-only verification: {artifact['receipt']['rows']} bars; no contract published.")
+        print("WARDEN_DATA_COMPILE_COMPLETE")
+        return 0
     payload = artifact.to_dict()
     if args.json:
         print(json.dumps(envelope(True, payload, "warden.data-compile", "allow")))
@@ -1460,6 +1471,7 @@ def build_parser() -> argparse.ArgumentParser:
     # A superset signed contract is a wider universe than the requirement declared, so it is
     # only reused when the caller asks for it (review A5); the drop set is reported either way.
     data_compile.add_argument("--allow-superset", action="store_true")
+    data_compile.add_argument("--training-only", action="store_true", help="verify the native build before val_start in scratch; never publish a contract")
     data_compile.add_argument("--json", action="store_true")
     data_catalog = data_actions.add_parser("catalog")
     data_catalog.add_argument("--open", action="store_true")

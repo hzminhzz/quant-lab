@@ -32,7 +32,7 @@ from warden_evidence.dataset_builder.containment import canonical_source_path
 
 SCHEMA_VERSION = 1
 
-FREQUENCIES: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
+FREQUENCIES: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "12h", "1d")
 FREQUENCY_SECONDS: dict[str, int] = {
     "1m": 60,
     "5m": 300,
@@ -40,6 +40,7 @@ FREQUENCY_SECONDS: dict[str, int] = {
     "30m": 1800,
     "1h": 3600,
     "4h": 14400,
+    "12h": 43200,
     "1d": 86400,
 }
 ASSET_CLASSES: tuple[str, ...] = (
@@ -57,7 +58,7 @@ EVIDENCE_TIERS: tuple[str, ...] = (
     "synthetic",
 )
 PRICE_BASES: tuple[str, ...] = ("ohlcv", "ohlcv_funding", "quote_ohlcv")
-VOLUME_SEMANTICS: tuple[str, ...] = ("real_contracts", "base_and_quote", "tick_count_proxy")
+VOLUME_SEMANTICS: tuple[str, ...] = ("real_contracts", "base_and_quote", "tick_count_proxy", "provider_quote_units")
 SOURCE_FORMATS: tuple[str, ...] = ("csv", "tsv", "json", "ndjson", "parquet")
 
 DATASET_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_]*_r[0-9]+$")
@@ -525,6 +526,8 @@ class UniverseSpec(_StrictModel):
 class ResamplingSpec(_StrictModel):
     enabled: bool
     require_min_sub_bars: int | None = Field(default=None, ge=1)
+    # Opt-in strict source grid for native compatible aggregation; absent preserves old specs.
+    source_frequency: Literal["1m", "1h"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AnomalyFilter(_StrictModel):
@@ -610,9 +613,9 @@ class DatasetSpec(_StrictModel):
     asset_class: Literal["crypto_perps", "fx", "indices", "metals", "commodities", "multi_asset"]
     evidence_tier: Literal["native_venue", "research_proxy", "unverified_roll", "synthetic"]
     venue: str = Field(min_length=1)
-    frequency: Literal["1m", "5m", "15m", "30m", "1h", "4h", "1d"]
+    frequency: Literal["1m", "5m", "15m", "30m", "1h", "4h", "12h", "1d"]
     price_basis: Literal["ohlcv", "ohlcv_funding", "quote_ohlcv"]
-    volume_semantics: Literal["real_contracts", "base_and_quote", "tick_count_proxy"]
+    volume_semantics: Literal["real_contracts", "base_and_quote", "tick_count_proxy", "provider_quote_units"]
     time_window: TimeWindow
     time_contract: TimeContract
     source: SourceSpec
@@ -646,6 +649,11 @@ class DatasetSpec(_StrictModel):
     @model_validator(mode="after")
     def _consistent(self) -> DatasetSpec:
         anchor = self.session_anchor
+        if self.resampling.source_frequency is not None:
+            source_seconds = FREQUENCY_SECONDS[self.resampling.source_frequency]
+            if (not self.resampling.enabled or anchor is not None or self.bar_seconds % source_seconds
+                or self.resampling.require_min_sub_bars != self.bar_seconds // source_seconds):
+                raise ValueError("explicit source_frequency requires a divisible UTC grid and complete sub-bar count")
         if anchor is None:
             seconds = self.bar_seconds
             for name in ("start_inclusive", "exploratory_end_exclusive"):

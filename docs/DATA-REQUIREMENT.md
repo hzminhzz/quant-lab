@@ -33,6 +33,29 @@ the matched contract and its dataset digest, `missing_symbols`, `earliest_common
 the resample block and every rejected candidate with its reason. Resolution is read-only:
 no contract, dataset, Parquet or registry row is written, and no holdout byte is opened.
 
+## Training-only native verification
+
+Use `warden data compile --requirement requirement.yaml --training-only --json`
+through the installed appliance to verify the real producer-to-compiler path without
+exposing validation rows or publishing a research contract. The authenticated
+`val_start` is the exclusive fence; whole partitions crossing it are never opened.
+The same exact-generation digest checks, data builder and quality gate run in scratch.
+The receipt binds source generations, policy, input Merkle root and output hash.
+It is verification-only, not promotable, and does not grant scientific admission.
+
+An explicit `source_frequency: 1h` can serve crypto-perpetual 1h, 4h, 12h and daily
+requirements. Aggregated bars use the UTC left-closed grid, retain trade volume
+sums, require complete sub-bar counts, and report source/output coverage.
+The `commodities` policy can resolve producer-domain metals only for an explicit
+`instrument_semantics: spot_metal_proxy` requirement; genuine futures remain distinct.
+
+A proposed `multi_asset` basket may declare `components` with explicit asset class,
+symbols, instrument semantics and optional compatible hourly source cadence. The
+components must partition the exact requested basket. Resolution reports each
+component's independent native resolution and signed selection group. A composed
+contract remains refused until per-market costs, calendars and causal alignment are
+qualified; independent preflight is not mixed-asset compilation.
+
 ## Superset reuse is opt-in
 
 A candidate contract whose basket is a **superset** of the requirement is a wider universe

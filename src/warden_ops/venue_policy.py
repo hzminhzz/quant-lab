@@ -77,7 +77,7 @@ def cadence_bucket(frequency: str) -> CadenceBucket:
     """Return the selection-debt cadence for a canonical contract frequency."""
     if frequency == "1d":
         return "daily"
-    if frequency in ("1m", "5m", "15m", "30m", "1h", "4h"):
+    if frequency in ("1m", "5m", "15m", "30m", "1h", "4h", "12h"):
         return "intraday"
     raise VenuePolicyError(f"unsupported venue policy frequency: {frequency!r}")
 

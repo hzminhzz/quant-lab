@@ -41,7 +41,8 @@ def commit_fixture(root: Path) -> None:
         entry.update(
             asset_class="crypto_perp" if domain in {"crypto_perps", "crypto_perp"} else domain,
             symbol=symbol, provider="hyperliquid" if domain in {"crypto_perps", "crypto_perp"} else "dukascopy",
-            data_kind="ohlcv", instrument_semantics="perpetual" if domain in {"crypto_perps", "crypto_perp"} else "spot_fx",
+            data_kind=entry.get("data_kind", "ohlcv"),
+            instrument_semantics=entry.get("instrument_semantics", "perpetual" if domain in {"crypto_perps", "crypto_perp"} else "spot_fx"),
             authority="canonical", qualification="accepted", store_present=True,
             evidence_errors=[], coverage={
                 "first_timestamp": metadata["first_timestamp"], "last_timestamp": metadata["last_timestamp"],

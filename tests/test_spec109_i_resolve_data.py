@@ -474,6 +474,32 @@ def _resolve(repo: Path, requirement: DataRequirement, *, lake_root: Path | None
     ).to_dict()
 
 
+def test_mixed_components_preserve_independent_resolver_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path, "mixed")
+    lake = _fx_lake(tmp_path / "lake")
+    policy = SYNTHETIC_POLICY + """  multi_asset:
+    taker_fee_bps: 1.0
+    slippage_bps: 1.0
+    funding_bps_per_8h: 0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: TEST_MIXED_INTRADAY
+"""
+    _sign_policy(repo, monkeypatch, policy)
+    components = [dict(asset_class="fx", symbols=["EURUSD"], instrument_semantics="spot_fx"),
+                  dict(asset_class="metals", symbols=["XAUUSD"], instrument_semantics="spot_metal_proxy")]
+    req = _requirement(asset_class="multi_asset", symbols=["EURUSD", "XAUUSD"], components=components)
+    payload = _resolve(repo, req, lake_root=lake)
+    assert payload["decision"] == "fail_closed"
+    assert payload["reason"] == "mixed_asset_execution_not_qualified"
+    reports = payload["lake"]["components"]
+    assert [report["selection_group_id"] for report in reports] == ["TEST_FX_INTRADAY", "TEST_METALS_INTRADAY"]
+    assert reports[1]["decision"] == "fail_closed"
+    with pytest.raises(ValidationError, match="partition the exact"):
+        _requirement(asset_class="multi_asset", symbols=["EURUSD", "XAUUSD"], components=components[:1])
+
+
 def test_an_exact_signed_match_is_reused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _repo(tmp_path, "exact")
     contract = _install_contract(repo, _contract("FX_EURUSD_1H_V1"), assets=("EURUSD",))

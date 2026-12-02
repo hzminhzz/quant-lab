@@ -549,7 +549,7 @@ def resolve_auxiliary_generation(
     """
     if (window_start is None) != (window_end is None):
         raise ValueError("auxiliary coverage requires both window bounds")
-    if window_start is not None and (window_start.utcoffset() is None
+    if window_start is not None and window_end is not None and (window_start.utcoffset() is None
             or window_end.utcoffset() is None or window_start >= window_end):
         raise ValueError("auxiliary coverage requires an ordered timezone-aware window")
     base = Path(root).resolve()
@@ -582,7 +582,7 @@ def resolve_auxiliary_generation(
         try:
             generation, _, _ = _observe_generation(base, entry)
             intervals = generation.get("eligible_intervals")
-            if window_start is not None and intervals is not None and not any(
+            if window_start is not None and window_end is not None and intervals is not None and not any(
                     datetime.fromisoformat(lo) <= window_start and window_end <= datetime.fromisoformat(hi)
                     for lo, hi in intervals):
                 raise ValueError("requested window lacks exact producer interval acceptance")

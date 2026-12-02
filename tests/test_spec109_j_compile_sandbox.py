@@ -818,20 +818,24 @@ def test_training_auxiliary_checks_venue_interval_and_fence_before_bytes(tmp_pat
     def reader(payload):
         calls.append(len(payload))
         return read_parquet_bytes(payload)
-    args = dict(repo_root=repo, lake_root=lake, symbol="BTCUSDT", provider="binance",
-                data_kind="mark_price", frequency="minute", instrument_semantics="perpetual",
-                price_type="mark", start=START, end=START + timedelta(days=1), parquet_reader=reader)
-    frame, evidence = read_training_auxiliary(**args)
+    def read(*, provider: str = "binance", price_type: str = "mark",
+             start: datetime = START, end: datetime = START + timedelta(days=1)):
+        return read_training_auxiliary(
+            repo_root=repo, lake_root=lake, symbol="BTCUSDT", provider=provider,
+            data_kind="mark_price", frequency="minute", instrument_semantics="perpetual",
+            price_type=price_type, start=start, end=end, parquet_reader=reader)
+
+    frame, evidence = read()
     assert frame.height == 1440 and len(calls) == 1
     assert "day=01" in evidence["raw_inputs"][0]["path"]
-    for change, error in [
-        ({"price_type": "index"}, CompileRefused),
-        ({"provider": "hyperliquid"}, CompileRefused),
-        ({"end": START + timedelta(days=2)}, CompileFenceError),
-        ({"start": START + timedelta(hours=1)}, CompileFenceError),
-    ]:
-        with pytest.raises(error):
-            read_training_auxiliary(**{**args, **change})
+    with pytest.raises(CompileRefused):
+        read(price_type="index")
+    with pytest.raises(CompileRefused):
+        read(provider="hyperliquid")
+    with pytest.raises(CompileFenceError):
+        read(end=START + timedelta(days=2))
+    with pytest.raises(CompileFenceError):
+        read(start=START + timedelta(hours=1))
     assert len(calls) == 1
 
 

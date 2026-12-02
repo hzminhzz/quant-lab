@@ -1073,6 +1073,7 @@ def cmd_data_compile(args: argparse.Namespace, runner: Any) -> int:
             print(f"Training-only verification: {artifact['receipt']['rows']} bars; no contract published.")
         print("WARDEN_DATA_COMPILE_COMPLETE")
         return 0
+    assert not isinstance(artifact, dict)
     payload = artifact.to_dict()
     if args.json:
         print(json.dumps(envelope(True, payload, "warden.data-compile", "allow")))

@@ -580,6 +580,10 @@ class QualityGateSpec(_StrictModel):
     #: flags distributional tails, not corruption, and a corrupted feed exceeds any such
     #: share by orders of magnitude.  Outliers are always counted and reported, never dropped.
     mad_outlier_rate: float = Field(default=0.0, ge=0.0, lt=1.0)
+    # Diagnostic mode preserves statistical tails but never adjudicates their provenance.
+    statistical_anomaly_policy: Literal["strict", "diagnostic"] = Field(
+        default="strict", exclude_if=lambda value: value == "strict"
+    )
 
     @model_validator(mode="after")
     def _unique_filters(self) -> QualityGateSpec:

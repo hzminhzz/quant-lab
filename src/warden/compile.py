@@ -42,6 +42,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import polars as pl
 import yaml
 
 from warden.contracts import FREQUENCY_BAR_DURATION, EvaluationContract, canonical_json
@@ -725,7 +726,9 @@ def _plan(
     # a daily artifact is a native-cadence read (no aggregation to label) and keeps the
     # store's own contract volume.
     volume_semantics = (
-        "provider_quote_units" if requirement.instrument_semantics == "spot_metal_proxy" and requirement.frequency == "1d"
+        "provider_quote_units" if requirement.research_purpose == "discovery"
+        and requirement.instrument_semantics in {"spot_metal_proxy", "spot_fx", "index_cfd"}
+        else "provider_quote_units" if requirement.instrument_semantics == "spot_metal_proxy" and requirement.frequency == "1d"
         else "real_contracts" if requirement.asset_class == "crypto_perps" or requirement.frequency == "1d"
         else "tick_count_proxy"
     )
@@ -790,6 +793,8 @@ def _plan(
                 MAX_ABS_BAR_RETURN[requirement.frequency],
             ),
             "mad_outlier_threshold": MAD_THRESHOLD,
+            **({"statistical_anomaly_policy": "diagnostic"}
+               if training_only and requirement.research_purpose == "discovery" else {}),
             "mad_outlier_rate": MAD_OUTLIER_RATE_BY_DOMAIN.get(
                 (requirement.asset_class, requirement.frequency), 0.0
             ),
@@ -1167,6 +1172,8 @@ def _prepare_plan(
 ) -> _Plan:
     req = load_requirement(requirement)
     _refuse_overrides(overrides)
+    if req.research_purpose == "discovery" and not training_only:
+        raise CompileRefused("discovery compilation is currently training-verification-only; no sandbox publication")
 
     resolved = resolve_data_requirement(
         req, repo_root=root, lake_root=lake_root, allow_superset=allow_superset
@@ -1352,6 +1359,125 @@ def _diagnose_training_funding(req: DataRequirement, *, root: Path,
     raise CompileRefused("exact funding source bound; executable settlement-event contract still requires qualification")
 
 
+def _build_training_component(plan: _Plan, scratch: Path, parquet_reader: Any) -> tuple[dict[str, Any], Path]:
+    """Materialize one native compiler result inside a caller-owned scratch directory."""
+    evidence = {
+        "verification_only": True,
+        "qualification_eligible": False,
+        "policy_sha256": plan.policy.sha256,
+        "train_cutoff": plan.fence.isoformat(),
+        "requirement": plan.requirement.canonical_payload(),
+        "generations": plan.sandbox_block["lake"]["acceptance"],
+        "resampling": plan.sandbox_block["resampling"],
+    }
+    outcome = build_dataset(
+        plan.spec, repo_root=scratch, dataset_dir="evidence", manifest_dir="evidence",
+        fs=LocalRawFileSystem(plan.lake_root, expected_digests=plan.input_digests),
+        parquet_reader=parquet_reader, frame_guard=lambda frame: _guard_plan_frame(plan, frame),
+        manifest_extra={"training_verification": evidence}, training_verification=True,
+    )
+    if (_parse_ts(outcome.first_bar) < plan.window_start
+            or _parse_ts(outcome.last_bar) + _interval(plan.requirement.frequency) > plan.fence):
+        raise CompileFenceError("training verification output crosses its authenticated fence")
+    path = scratch / outcome.dataset_path
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != outcome.parquet_sha256:
+        raise CompileRefused("training verification output digest mismatch")
+    anomalies = outcome.quality_gate_report["anomalies"]
+    review_required = bool(anomalies["max_abs_bar_return"]["violations"] or anomalies["mad"]["return_outliers"])
+    return ({**evidence, "compiled": True, "scratch_only": True,
+             **({"statistical_review_required": review_required,
+                 "execution_qualified": False, "discovery_ready": False}
+                if plan.requirement.research_purpose == "discovery" else {}),
+             "output_bytes": len(payload), "receipt": outcome.to_dict()}, path)
+
+
+def _verify_mixed_training(
+    req: DataRequirement, *, root: Path, lake_root: Path | str | None,
+    parquet_reader: Any, report: ResolutionReport | None, allow_superset: bool,
+) -> dict[str, Any]:
+    """Compose actual fenced component bars; never create a synthetic common grid.
+
+    The bar label is not an executable clock. Availability is a conservative
+    interval-end model, not an observed publication timestamp. This diagnostic
+    artifact cannot be published or scored until session and cost semantics are
+    separately qualified.
+    """
+    resolved = resolve_data_requirement(req, repo_root=root, lake_root=lake_root,
+                                       allow_superset=allow_superset)
+    if report is not None and report.to_dict() != resolved.to_dict():
+        raise CompileRefused("mixed resolution report changed; resolve again")
+    if resolved.decision != DECISION_COMPILE_REQUIRED or resolved.reason != "mixed_asset_training_only":
+        raise CompileGap(resolved)
+    policy = _trusted_policy(root, resolved)
+    plans = []
+    for child, expected in zip(req.component_requirements(), resolved.lake["components"], strict=True):
+        plan = _prepare_plan(child, root=root, lake_root=lake_root, overrides=None, report=None,
+                             allow_superset=allow_superset, training_only=True)
+        if (plan.policy.sha256 != policy.sha256 or plan.fence != policy.val_start
+                or plan.report.lake["symbols"] != expected["lake"]["symbols"]):
+            raise CompileRefused("mixed component policy or committed generation changed")
+        plans.append(plan)
+    receipts: list[dict[str, Any]] = []
+    frames: list[pl.DataFrame] = []
+    with tempfile.TemporaryDirectory(prefix="ql-mixed-trainproof-") as scratch:
+        for index, plan in enumerate(plans):
+            part_root = Path(scratch) / str(index)
+            part_root.mkdir()
+            proof, path = _build_training_component(plan, part_root, parquet_reader)
+            frame = parquet_reader(path.read_bytes())
+            rules = plan.sandbox_block["policy"]["rules"]
+            symbols = plan.report.lake["symbols"]
+            metadata = pl.DataFrame([
+                {"asset": asset, "provider": symbols[asset]["provider"],
+                 "instrument_semantics": symbols[asset]["instrument_semantics"],
+                 "price_type": symbols[asset].get("price_type") or "undeclared",
+                 "generation_identity": symbols[asset]["generation"]["generation_identity"]}
+                for asset in sorted(plan.dataset_keys)
+            ])
+            frame = frame.select("timestamp", "asset", "open", "high", "low", "close", "volume",
+                                 "observed_sub_bars").join(metadata, on="asset", how="left", validate="m:1")
+            frame = frame.with_columns(
+                (pl.col("timestamp") + _interval(req.frequency)).alias("available_at"),
+                pl.lit(plan.requirement.asset_class).alias("asset_class"),
+                pl.lit(plan.spec.volume_semantics).alias("volume_semantics"),
+                pl.lit(plan.spec.time_contract.session_calendar).alias("calendar_hint"),
+                pl.lit(rules["taker_fee_bps"]).alias("fee_bps_floor"),
+                pl.lit(rules["slippage_bps"]).alias("slippage_bps_floor"),
+                pl.lit(rules["funding_bps_per_8h"]).alias("funding_bps_per_8h_floor"),
+            )
+            if frame.height != proof["receipt"]["rows"]:
+                raise CompileRefused("mixed component row accounting changed")
+            receipts.append(proof)
+            frames.append(frame)
+        combined = pl.concat(frames).sort("timestamp", "asset")
+        if (combined.height != sum(r["receipt"]["rows"] for r in receipts)
+                or combined.select(pl.struct("timestamp", "asset").is_duplicated().any()).item()
+                or combined.select((pl.col("available_at") > policy.val_start).any()).item()):
+            raise CompileFenceError("mixed composition violates row identity or training fence")
+        path = Path(scratch) / "mixed.parquet"
+        combined.write_parquet(path, compression="zstd")
+        payload = path.read_bytes()
+        counts = combined.group_by("asset").len().sort("asset")
+        return {
+            "compiled": True, "scratch_only": True, "verification_only": True,
+            "qualification_eligible": False, "execution_qualified": False, "discovery_ready": False,
+            "requirement": req.canonical_payload(), "policy_sha256": policy.sha256,
+            "train_cutoff": policy.val_start.isoformat(), "component_receipts": receipts,
+            "statistical_review_required": any(r["statistical_review_required"] for r in receipts),
+            "calendar_and_financing_qualified": False,
+            "availability_model": "UTC interval end; modeled, not source publication or executable time",
+            "execution_model": "observed bar labels only; no fills, no forward-filled prices",
+            "receipt": {"rows": combined.height, "assets": sorted(req.symbols),
+                        "rows_by_asset": dict(counts.iter_rows()),
+                        "first_bar": str(combined["timestamp"].min()),
+                        "last_bar": str(combined["timestamp"].max()),
+                        "parquet_sha256": hashlib.sha256(payload).hexdigest(),
+                        "columns": combined.columns},
+            "output_bytes": len(payload),
+        }
+
+
 def verify_training_requirement(
     requirement: DataRequirement | Mapping[str, Any] | str | Path,
     *,
@@ -1369,6 +1495,11 @@ def verify_training_requirement(
     bytes are produced or read. The scratch Parquet is removed after verification.
     """
     req = load_requirement(requirement)
+    _refuse_overrides(overrides)
+    if req.components and req.research_purpose == "discovery":
+        return _verify_mixed_training(req, root=Path(repo_root), lake_root=lake_root,
+                                      parquet_reader=parquet_reader, report=report,
+                                      allow_superset=allow_superset)
     try:
         plan = _prepare_plan(req, root=Path(repo_root), lake_root=lake_root,
                              overrides=overrides, report=report, allow_superset=allow_superset,
@@ -1379,34 +1510,9 @@ def verify_training_requirement(
             _diagnose_training_funding(req, root=Path(repo_root), lake_root=lake_root,
                                        parquet_reader=parquet_reader)
         raise
-    evidence = {
-        "verification_only": True,
-        "qualification_eligible": False,
-        "policy_sha256": plan.policy.sha256,
-        "train_cutoff": plan.fence.isoformat(),
-        "requirement": plan.requirement.canonical_payload(),
-        "generations": plan.sandbox_block["lake"]["acceptance"],
-        "resampling": plan.sandbox_block["resampling"],
-    }
     with tempfile.TemporaryDirectory(prefix="ql-trainproof-") as scratch:
-        outcome = build_dataset(
-            plan.spec,
-            repo_root=scratch,
-            dataset_dir="evidence",
-            manifest_dir="evidence",
-            fs=LocalRawFileSystem(plan.lake_root, expected_digests=plan.input_digests),
-            parquet_reader=parquet_reader,
-            frame_guard=lambda frame: _guard_plan_frame(plan, frame),
-            manifest_extra={"training_verification": evidence},
-        )
-        if (_parse_ts(outcome.first_bar) < plan.window_start
-                or _parse_ts(outcome.last_bar) + _interval(plan.requirement.frequency) > plan.fence):
-            raise CompileFenceError("training verification output crosses its authenticated fence")
-        payload = (Path(scratch) / outcome.dataset_path).read_bytes()
-        if hashlib.sha256(payload).hexdigest() != outcome.parquet_sha256:
-            raise CompileRefused("training verification output digest mismatch")
-        return {**evidence, "compiled": True, "scratch_only": True,
-                "output_bytes": len(payload), "receipt": outcome.to_dict()}
+        proof, _path = _build_training_component(plan, Path(scratch), parquet_reader)
+        return proof
 
 
 def compile_data_requirement(

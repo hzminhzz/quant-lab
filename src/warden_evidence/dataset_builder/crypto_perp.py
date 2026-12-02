@@ -493,6 +493,81 @@ def exact_funding_cashflows(settlements: pl.DataFrame, bars: pl.DataFrame) -> pl
     return events.sort("timestamp", "asset")
 
 
+def discovery_funding_notional(settlements: pl.DataFrame, hourly_bars: pl.DataFrame) -> pl.DataFrame:
+    """Price observed funding events without inventing settlement marks.
+
+    Observed marks take precedence. Otherwise use the most recent hourly close
+    strictly before a modeled one-second pre-event cutoff, within one hour of
+    that cutoff. This avoids treating millisecond settlement jitter as evidence
+    of immediate price publication. Missing prices stay null.
+    Amount per unit follows the Engine convention (positive means a long pays).
+    This ledger is not an executable funding-event contract or a signal feature.
+    """
+    required = {"asset", "timestamp", "funding_rate", "mark_price", "funding_interval_hours"}
+    for name, frame, columns in (
+        ("settlements", settlements, required),
+        ("hourly bars", hourly_bars, {"asset", "timestamp", "close"}),
+    ):
+        if frame.is_empty() or not columns <= set(frame.columns):
+            raise AdapterError(f"missing {name} observations or columns")
+        dtype = frame.schema["timestamp"]
+        if not isinstance(dtype, pl.Datetime) or dtype.time_zone != "UTC":
+            raise AdapterError(f"{name} timestamps must be UTC")
+        if frame.select(pl.any_horizontal(pl.col("asset").is_null(),
+                                          pl.col("timestamp").is_null()).any()).item():
+            raise AdapterError(f"{name} identity is null")
+        if frame.select(pl.struct("asset", "timestamp").is_duplicated().any()).item():
+            raise AdapterError(f"duplicate {name} identity")
+    if settlements.select(pl.any_horizontal(
+        pl.col("funding_rate").is_null(), ~pl.col("funding_rate").is_finite(),
+        pl.col("funding_interval_hours").is_null(), ~pl.col("funding_interval_hours").is_in([1, 2, 4, 8]),
+        pl.col("mark_price").is_not_null() & (~pl.col("mark_price").is_finite() | (pl.col("mark_price") <= 0)),
+    ).any()).item():
+        raise AdapterError("invalid observed funding rate, mark or interval")
+    if hourly_bars.select(pl.any_horizontal(
+        pl.col("close").is_null(), ~pl.col("close").is_finite(), pl.col("close") <= 0,
+        pl.col("timestamp").dt.epoch("ns") % 3_600_000_000_000 != 0,
+    ).any()).item():
+        raise AdapterError("invalid hourly close grid or price")
+    # Use ns to preserve venue timestamp jitter, never round events onto bars.
+    utc = pl.Datetime("ns", "UTC")
+    prices = hourly_bars.select(
+        "asset", (pl.col("timestamp").cast(utc) + pl.duration(hours=1, time_unit="ns")).alias("proxy_close_at"),
+        pl.col("close").cast(pl.Float64).alias("prior_hourly_close"),
+    )
+    hour_ns = 3_600_000_000_000
+    events = settlements.select(sorted(required)).with_columns(
+        pl.col("timestamp").cast(utc),
+        (pl.col("timestamp").cast(utc) - pl.duration(seconds=1, time_unit="ns")).alias("proxy_cutoff"),
+    ).with_columns(
+        (((pl.col("proxy_cutoff").dt.epoch("ns") - 1) // hour_ns) * hour_ns)
+        .cast(utc).alias("required_close_at"),
+    ).sort("timestamp", "asset")
+    # Look up exactly one prior price-grid point, never carry a rate or a stale
+    # price across a missing observation. The actual settlement stays unchanged.
+    result = events.join(
+        prices, left_on=["asset", "required_close_at"], right_on=["asset", "proxy_close_at"],
+        how="left", validate="m:1",
+    ).with_columns(
+        pl.when(pl.col("prior_hourly_close").is_not_null()).then(pl.col("required_close_at"))
+        .otherwise(None).alias("proxy_close_at"),
+    ).with_columns(
+        pl.coalesce("mark_price", "prior_hourly_close").alias("notional_price"),
+        pl.when(pl.col("mark_price").is_not_null()).then(pl.lit("observed_settlement_mark"))
+        .when(pl.col("prior_hourly_close").is_not_null()).then(pl.lit("modeled_prior_hourly_close"))
+        .otherwise(pl.lit("unpriced")).alias("notional_source"),
+    ).with_columns(
+        (pl.col("funding_rate") * pl.col("notional_price")).alias("amount_per_unit"),
+        ((pl.col("timestamp").diff().over("asset").dt.total_nanoseconds() / 1_000_000_000)
+         - pl.col("funding_interval_hours") * 3600).alias("interval_offset_seconds"),
+    ).with_columns(
+        (pl.col("interval_offset_seconds").abs() > 1.0).alias("interval_mismatch"),
+    )
+    if result.select((pl.col("amount_per_unit").is_not_null() & ~pl.col("amount_per_unit").is_finite()).any()).item():
+        raise AdapterError("nonfinite modeled funding amount")
+    return result
+
+
 def aggregate_funding_forward(
     settlements: pl.DataFrame, bars: pl.DataFrame, *, window_hours: int
 ) -> tuple[pl.DataFrame, dict[str, int]]:

@@ -43,6 +43,21 @@ The same exact-generation digest checks, data builder and quality gate run in sc
 The receipt binds source generations, policy, input Merkle root and output hash.
 It is verification-only, not promotable, and does not grant scientific admission.
 
+For explicit `research_purpose: discovery`, statistical extreme returns and MAD
+outliers are retained as diagnostics. Structural validation, coverage, fences and
+row accounting remain enforced. Discovery requests cannot publish sandbox contracts;
+generic dataset builds and holdout validation cannot enable this diagnostic mode.
+CFD and spot FX/metal discovery uses provider quote-volume units, never inferred
+exchange trade volume. Diagnostic retention does not adjudicate suspicious data.
+
+The separate `discovery_funding_notional` primitive preserves observed settlement
+rates, timestamps and nullable marks. It models missing notional prices using the
+latest hourly close strictly before a one-second pre-event cutoff, within one hour
+of that cutoff. It keeps unpriced events null, records interval offsets and flags
+absolute offsets above one second. The lag is a declared approximation, not
+verified historical publication latency. The exact funding-event contract remains
+strict; the modeled ledger is not yet an executable compiler output.
+
 An explicit `source_frequency: 1h` can serve crypto-perpetual 1h, 4h, 12h and daily
 requirements. Aggregated bars use the UTC left-closed grid, retain trade volume
 sums, require complete sub-bar counts, and report source/output coverage.
@@ -52,9 +67,12 @@ The `commodities` policy can resolve producer-domain metals only for an explicit
 A proposed `multi_asset` basket may declare `components` with explicit asset class,
 symbols, instrument semantics and optional compatible hourly source cadence. The
 components must partition the exact requested basket. Resolution reports each
-component's independent native resolution and signed selection group. A composed
-contract remains refused until per-market costs, calendars and causal alignment are
-qualified; independent preflight is not mixed-asset compilation.
+component's independent native resolution and signed selection group. With `research_purpose: discovery`, an OHLCV/NEXT_BAR basket can compile one
+sparse training-only panel with source identity, modeled interval-end availability,
+and per-component policy cost floors. No forward-filled or synthetic bars are
+introduced. This is a compilation proof, not an executable composition: exact
+session clocks, causal feature alignment and financing still require qualification.
+Without explicit discovery purpose, mixed contracts remain refused.
 
 ## Superset reuse is opt-in
 

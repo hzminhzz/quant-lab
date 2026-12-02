@@ -800,6 +800,90 @@ def test_training_verification_reads_only_whole_train_partitions(workspace, monk
     assert all("day=01" in item["path"] for item in proof["receipt"]["manifest"]["raw_inputs"])
 
 
+def test_discovery_request_is_training_only_and_not_execution_qualified(workspace):
+    from warden.market_data import read_parquet_bytes
+
+    repo, lake = workspace
+    req = {**_requirement(), "research_purpose": "discovery"}
+    before = _tree(repo)
+    proof = verify_training_requirement(req, repo_root=repo, lake_root=lake,
+                                        parquet_reader=read_parquet_bytes)
+    assert proof["compiled"] and not proof["execution_qualified"]
+    assert not proof["discovery_ready"] and not proof["qualification_eligible"]
+    assert proof["requirement"]["research_purpose"] == "discovery"
+    assert proof["receipt"]["quality_gate_report"]["anomalies"]["mad"]["diagnostic_only"]
+    with pytest.raises(CompileRefused, match="training-verification-only"):
+        compile_data_requirement(req, repo_root=repo, lake_root=lake,
+                                 parquet_reader=read_parquet_bytes)
+    assert _tree(repo) == before
+
+
+def test_discovery_mixed_compiles_sparse_observations_without_fabricating_bars(tmp_path, monkeypatch):
+    from warden.market_data import read_parquet_bytes
+    from warden.resolve import resolve_data_requirement
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _policy(repo, monkeypatch, POLICY + """  multi_asset:
+    taker_fee_bps: 1.0
+    slippage_bps: 1.0
+    funding_bps_per_8h: 0
+    allow_leverage: false
+    max_gross_leverage: 1.0
+    selection_groups:
+      intraday: TEST_MIXED_INTRADAY
+""")
+    lake = _lake(tmp_path / "lake", symbols=("EURUSD",))
+    crypto = _lake(tmp_path / "crypto", symbols=("BTC",), asset_class="crypto_perps")
+    rel = Path(".catalog/research-dataset-catalog.json")
+    catalog = json.loads((lake / rel).read_text())
+    other = json.loads((crypto / rel).read_text())
+    for entry in other["entries"]:
+        key = entry["dataset_key"]
+        shutil.copytree(crypto / key, lake / key)
+        shutil.copyfile(crypto / ".metadata" / f"{key}.json", lake / ".metadata" / f"{key}.json")
+    catalog["entries"].extend(other["entries"])
+    (lake / rel).write_text(json.dumps(catalog))
+    fx_leaf = lake / "forex_minute_EURUSD/year=2021/month=01/day=01/part-0.parquet"
+    pl.read_parquet(fx_leaf).filter(~pl.col("timestamp").is_between(
+        START + timedelta(hours=5), START + timedelta(hours=6), closed="left"
+    )).write_parquet(fx_leaf)
+    commit_fixture(lake)
+    req = {**_requirement(), "asset_class": "multi_asset", "symbols": ["EURUSD", "BTC"],
+           "components": [dict(asset_class="fx", symbols=["EURUSD"], instrument_semantics="spot_fx"),
+                          dict(asset_class="crypto_perps", symbols=["BTC"], instrument_semantics="perpetual")],
+           "research_purpose": "discovery"}
+    before = _tree(repo)
+    captures: list[pl.DataFrame] = []
+    original = pl.DataFrame.write_parquet
+
+    def capture(self, file, *args, **kwargs):
+        if Path(str(file)).name == "mixed.parquet":
+            captures.append(self.clone())
+        return original(self, file, *args, **kwargs)
+
+    monkeypatch.setattr(pl.DataFrame, "write_parquet", capture)
+    report = resolve_data_requirement(req, repo_root=repo, lake_root=lake)
+    assert report.reason == "mixed_asset_training_only"
+    first = verify_training_requirement(req, report=report, repo_root=repo, lake_root=lake,
+                                        parquet_reader=read_parquet_bytes)
+    second = verify_training_requirement(req, repo_root=repo, lake_root=lake,
+                                         parquet_reader=read_parquet_bytes)
+    assert first["receipt"]["parquet_sha256"] == second["receipt"]["parquet_sha256"]
+    assert first["receipt"]["rows_by_asset"] == {"BTC": 24, "EURUSD": 23}
+    assert not first["execution_qualified"] and not first["calendar_and_financing_qualified"]
+    panel = captures[0]
+    assert panel.equals(captures[1])
+    assert panel.filter(pl.col("timestamp") == START + timedelta(hours=5))["asset"].to_list() == ["BTC"]
+    assert panel.select((pl.col("available_at") == pl.col("timestamp") + timedelta(hours=1)).all()).item()
+    assert panel.filter(pl.col("asset") == "BTC")["fee_bps_floor"].unique().to_list() == [4.0]
+    assert panel.filter(pl.col("asset") == "EURUSD")["fee_bps_floor"].unique().to_list() == [0.6]
+    with pytest.raises(CompileRefused, match="training-verification-only"):
+        compile_data_requirement(req, repo_root=repo, lake_root=lake,
+                                 parquet_reader=read_parquet_bytes)
+    assert _tree(repo) == before
+
+
 def test_training_auxiliary_checks_venue_interval_and_fence_before_bytes(tmp_path, monkeypatch):
     from warden.market_data import read_parquet_bytes
 

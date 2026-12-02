@@ -188,6 +188,8 @@ class DataRequirement(BaseModel):
     ] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     components: tuple[MixedAssetComponent, ...] = Field(default=(), exclude_if=lambda value: not value)
+    # Discovery evidence is explicitly distinct from strict execution contracts.
+    research_purpose: Literal["discovery"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def canonical_payload(self) -> dict[str, Any]:
         payload = self.model_dump(mode="json")
@@ -220,6 +222,16 @@ class DataRequirement(BaseModel):
             if len(members) != len(set(members)) or set(members) != set(self.symbols):
                 raise ValueError("components must partition the exact mixed-asset symbol basket")
         return self
+
+    def component_requirements(self) -> tuple[DataRequirement, ...]:
+        return tuple(
+            DataRequirement(asset_class=component.asset_class, symbols=component.symbols,
+                            instrument_semantics=component.instrument_semantics,
+                            source_frequency=component.source_frequency, frequency=self.frequency,
+                            min_start=self.min_start, price_basis=self.price_basis,
+                            execution_mode=self.execution_mode, research_purpose=self.research_purpose)
+            for component in self.components
+        )
 
     @property
     def ordered_symbols(self) -> tuple[str, ...]:
@@ -1080,15 +1092,20 @@ def resolve_data_requirement(
             return _fail_closed(req, "policy_unmapped_domain", str(exc), lake={}, policy=policy_document)
 
     if req.components:
-        reports = []
-        for component in req.components:
-            child = DataRequirement(asset_class=component.asset_class, symbols=component.symbols,
-                                    instrument_semantics=component.instrument_semantics,
-                                    source_frequency=component.source_frequency, frequency=req.frequency,
-                                    min_start=req.min_start, price_basis=req.price_basis,
-                                    execution_mode=req.execution_mode)
-            reports.append(resolve_data_requirement(child, repo_root=root, lake_root=lake_root,
-                                                    policy=resolved_policy, allow_superset=allow_superset).to_dict())
+        reports = [resolve_data_requirement(child, repo_root=root, lake_root=lake_root,
+                                            policy=resolved_policy, allow_superset=allow_superset).to_dict()
+                   for child in req.component_requirements()]
+        if (req.research_purpose == "discovery" and req.price_basis == "ohlcv"
+                and req.execution_mode == "NEXT_BAR" and group is not None
+                and all(r["decision"] == DECISION_COMPILE_REQUIRED for r in reports)):
+            return ResolutionReport(
+                requirement=req, decision=DECISION_COMPILE_REQUIRED,
+                reason="mixed_asset_training_only", lake={"components": reports},
+                policy=policy_document, selection_group_id=group, selection_group_source="policy",
+                resample={"components": [r["resample"] for r in reports]},
+                available_symbols=req.ordered_symbols,
+                earliest_common_start=max(r["earliest_common_start"] for r in reports),
+            )
         # A generic mixed-asset policy cannot authorize a shared calendar or cost
         # floor for these different instruments. Expose native component evidence;
         # do not mint a composed contract from independent preflights.
@@ -1170,7 +1187,9 @@ def resolve_data_requirement(
 
     rejected: list[dict[str, Any]] = []
     eligible: list[dict[str, Any]] = []
-    for path in active_contract_paths(root):
+    # A discovery request must bind the exact producer generations, not inherit an
+    # existing signed evaluation contract with a different purpose.
+    for path in (() if req.research_purpose == "discovery" else active_contract_paths(root)):
         try:
             contract = load_contract(path)
         except (OSError, ValueError) as exc:

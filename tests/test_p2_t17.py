@@ -475,6 +475,31 @@ def test_mad_outlier_blocks_an_uncovered_anomaly() -> None:
         run_quality_gate(frame, _spec(n=24))
 
 
+def test_training_proxy_anomaly_diagnostics_preserve_rows_and_structural_refusals() -> None:
+    doc = _spec_doc(n=24, dataset_id="trainproof_indices_r1", evidence_tier="research_proxy")
+    gate = doc["quality_gate"]
+    assert isinstance(gate, dict)
+    gate["statistical_anomaly_policy"] = "diagnostic"
+    spec = parse_dataset_spec(doc)
+    frame = _spike_close(_frame(n=24), "ES", 4, 1.40)
+    with pytest.raises(QualityGateError, match="restricted to training proxy"):
+        run_quality_gate(frame, spec)
+    outcome = run_quality_gate(frame, spec, training_verification=True)
+    assert outcome.frame.height == frame.height
+    assert outcome.frame.select(frame.columns).equals(frame)
+    assert outcome.report["anomalies"]["max_abs_bar_return"]["violations"] > 0
+    assert outcome.report["anomalies"]["mad"]["return_outliers"] > 0
+    assert outcome.report["anomalies"]["mad"]["diagnostic_only"]
+    with pytest.raises(QualityGateError, match="restricted to training proxy"):
+        run_quality_gate(frame, spec, window_role="holdout", training_verification=True)
+    with pytest.raises(QualityGateError, match="duplicated"):
+        run_quality_gate(pl.concat([frame, frame.head(1)]), spec, training_verification=True)
+    with pytest.raises(QualityGateError):
+        run_quality_gate(frame.with_columns(pl.lit(-1.0).alias("high")), spec, training_verification=True)
+    with pytest.raises(QualityGateError, match="coverage"):
+        run_quality_gate(frame.slice(2), spec, training_verification=True)
+
+
 def test_zero_volume_is_refused_unless_explicitly_allowed() -> None:
     frame = _set_volume(_frame(), "NQ", 2, 0.0)
     with pytest.raises(QualityGateError, match="zero-volume"):

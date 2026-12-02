@@ -306,7 +306,8 @@ def _extreme_returns(frame: pl.DataFrame, spec: DatasetSpec) -> dict[str, Any]:
         .sort("asset")
     )
     violations = frame.filter(pl.col("_bar_return").abs() > threshold)
-    if violations.height:
+    diagnostic = spec.quality_gate.statistical_anomaly_policy == "diagnostic"
+    if violations.height and not diagnostic:
         details = _asset_counts(violations)
         raise QualityGateError(
             f"{violations.height} bars exceed max_abs_bar_return {threshold} by asset {details}; "
@@ -318,7 +319,11 @@ def _extreme_returns(frame: pl.DataFrame, spec: DatasetSpec) -> dict[str, Any]:
     return {
         "threshold": threshold,
         "max_abs_bar_return": float(maximum or 0.0),
-        "violations": 0,
+        "violations": violations.height,
+        **({"diagnostic_only": True,
+            "by_asset": _asset_counts(violations),
+            "examples": [str(value) for value in violations["timestamp"].head(_EXAMPLES).to_list()]}
+           if diagnostic else {}),
     }
 
 
@@ -349,7 +354,8 @@ def _mad_anomalies(frame: pl.DataFrame, spec: DatasetSpec) -> dict[str, Any]:
     # bar, it produces a different distribution.  Nothing is dropped either way.
     allowed_rate = spec.quality_gate.mad_outlier_rate
     share = total / frame.height if frame.height else 0.0
-    if total and share > allowed_rate:
+    diagnostic = spec.quality_gate.statistical_anomaly_policy == "diagnostic"
+    if total and share > allowed_rate and not diagnostic:
         raise QualityGateError(
             f"{total} MAD return outliers ({share:.4%}) at threshold "
             f"{spec.quality_gate.mad_outlier_threshold} exceed the declared share "
@@ -362,6 +368,7 @@ def _mad_anomalies(frame: pl.DataFrame, spec: DatasetSpec) -> dict[str, Any]:
         "outlier_share": share,
         "allowed_outlier_share": allowed_rate,
         "tolerated": bool(total) and share <= allowed_rate,
+        **({"diagnostic_only": True, "examples": examples} if diagnostic else {}),
     }
 
 
@@ -687,7 +694,8 @@ def _coverage(
 
 
 def run_quality_gate(
-    raw: pl.DataFrame, spec: DatasetSpec, *, window_role: WindowRole = "exploratory"
+    raw: pl.DataFrame, spec: DatasetSpec, *, window_role: WindowRole = "exploratory",
+    training_verification: bool = False,
 ) -> GateOutcome:
     """Run the one mandatory gate; returns a canonical frame and its report.
 
@@ -698,6 +706,11 @@ def run_quality_gate(
     """
     if window_role not in WINDOW_ROLES:
         raise QualityGateError(f"unknown window role {window_role!r}; expected one of {WINDOW_ROLES}")
+    if spec.quality_gate.statistical_anomaly_policy == "diagnostic" and (
+        not training_verification or window_role != "exploratory" or spec.evidence_tier != "research_proxy"
+        or not spec.dataset_id.startswith("trainproof_")
+    ):
+        raise QualityGateError("statistical diagnostic mode is restricted to training proxy evidence")
     frame, schema = _shape(raw, spec)
     input_rows = frame.height
     frame, universe = _select_universe(frame, spec)

@@ -118,6 +118,7 @@ def build_dataset(
     manifest_extra: dict[str, Any] | None = None,
     manifest_extra_factory: Callable[[str], dict[str, Any]] | None = None,
     manifest_name: str | None = None,
+    training_verification: bool = False,
 ) -> BuildOutcome:
     """Build one dataset from a parsed spec.
 
@@ -135,6 +136,8 @@ def build_dataset(
             the only way a caller can record a fact that depends on those exact bytes (spec
             #118 pins the compiled contract's own digest this way).
     """
+    if spec.quality_gate.statistical_anomaly_policy == "diagnostic" and not training_verification:
+        raise QualityGateError("statistical diagnostic mode is restricted to training proxy evidence")
     root = Path(repo_root).resolve()
     if not root.is_dir():
         raise DatasetBuildError(f"repo_root {root} is not a directory")
@@ -187,7 +190,7 @@ def build_dataset(
         # gate: a lawful refusal here publishes nothing (spec #117 fences the holdout this
         # way, and a leak must not be reachable through the aggregate either).
         frame_guard(bundle.frame)
-    outcome: GateOutcome = run_quality_gate(bundle.frame, spec)
+    outcome: GateOutcome = run_quality_gate(bundle.frame, spec, training_verification=training_verification)
     frame = outcome.frame
     if frame.is_empty():  # pragma: no cover - the gate already refuses emptiness
         raise QualityGateError("gate produced an empty panel")

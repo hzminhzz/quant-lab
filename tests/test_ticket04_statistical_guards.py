@@ -611,6 +611,8 @@ def test_evaluate_neighbor_stability_sign_safe_and_boundaries(
     assert result["passed"] is passed
     if stability is None:
         assert result["stability"] is None
+    elif stability == 0.0:
+        assert result["stability"] == 0.0
     else:
         assert result["stability"] == pytest.approx(stability)
 

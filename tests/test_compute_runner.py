@@ -113,9 +113,11 @@ def test_p0_1_explicit_slice_and_duplicate_id_fencing(tmp_path: Path) -> None:
         dataset_slices=[cr.DatasetSliceSpec(dataset_id="SYNTH_4H_V1", source_path=pq_path)],
         output_dir=str(tmp_path / "out3"),
     )
-    with mock.patch("warden.snapshot.resolve_market_snapshot", return_value=fake_snap):
-        with pytest.raises(ValueError, match="DUPLICATE_DATASET_ID"):
-            cr._resolve_job_context(spec_dup, tmp_path, work_dir=tmp_path / "w3", backend="colab")
+    with (
+        mock.patch("warden.snapshot.resolve_market_snapshot", return_value=fake_snap),
+        pytest.raises(ValueError, match="DUPLICATE_DATASET_ID"),
+    ):
+        cr._resolve_job_context(spec_dup, tmp_path, work_dir=tmp_path / "w3", backend="colab")
 
 
 def test_p0_1_remote_exploratory_forbidden_by_default(tmp_path: Path) -> None:
@@ -271,9 +273,11 @@ def test_p0_3_uncertain_alloc_and_teardown_verification(tmp_path: Path) -> None:
         output_dir=str(tmp_path / "out_orphan"),
         train_cutoff_utc="2025-01-01T00:00:00Z",
     )
-    with mock.patch.object(cr.ColabRunner, "_run_cli", cli_timeout_new):
-        with pytest.raises(subprocess.TimeoutExpired):
-            cr.ColabRunner(repo_root=tmp_path).run(spec)
+    with (
+        mock.patch.object(cr.ColabRunner, "_run_cli", cli_timeout_new),
+        pytest.raises(subprocess.TimeoutExpired),
+    ):
+        cr.ColabRunner(repo_root=tmp_path).run(spec)
     assert "stop" in calls1
     state_files = list((tmp_path / "out_orphan").glob("_job_state_*.json"))
     assert len(state_files) == 1
@@ -297,9 +301,11 @@ def test_p0_3_uncertain_alloc_and_teardown_verification(tmp_path: Path) -> None:
         output_dir=str(tmp_path / "out_stop_fail"),
         train_cutoff_utc="2025-01-01T00:00:00Z",
     )
-    with mock.patch.object(cr.ColabRunner, "_run_cli", cli_stop_fail):
-        with pytest.raises(RuntimeError, match="COLAB_TEARDOWN_UNCERTAIN"):
-            cr.ColabRunner(repo_root=tmp_path).run(spec2)
+    with (
+        mock.patch.object(cr.ColabRunner, "_run_cli", cli_stop_fail),
+        pytest.raises(RuntimeError, match="COLAB_TEARDOWN_UNCERTAIN"),
+    ):
+        cr.ColabRunner(repo_root=tmp_path).run(spec2)
 
 
 def test_p1_4_pool_exact_match_hw_isolation_and_pip_pin(tmp_path: Path) -> None:
@@ -644,9 +650,11 @@ def test_v3_counterexample_4_failed_sessions_readback_and_batch_propagation(tmp_
         session_pool="p4",
         train_cutoff_utc="2025-01-01T00:00:00Z",
     )
-    with mock.patch.object(cr.ColabRunner, "_run_cli", cli_batch_uncertain_stop):
-        with pytest.raises(RuntimeError, match="COLAB_BATCH_TEARDOWN_UNCERTAIN"):
-            cr.run_batch([spec_b], backend="colab", repo_root=tmp_path, stop_pools=True)
+    with (
+        mock.patch.object(cr.ColabRunner, "_run_cli", cli_batch_uncertain_stop),
+        pytest.raises(RuntimeError, match="COLAB_BATCH_TEARDOWN_UNCERTAIN"),
+    ):
+        cr.run_batch([spec_b], backend="colab", repo_root=tmp_path, stop_pools=True)
 
 
 def test_v3_counterexample_5_duplicate_tar_member_and_interrupted_guard(tmp_path: Path) -> None:
@@ -687,9 +695,9 @@ def test_v3_counterexample_5_duplicate_tar_member_and_interrupted_guard(tmp_path
     with (
         mock.patch.object(cr.ColabRunner, "_run_cli", cli_fail_dl),
         mock.patch.object(cr.time, "sleep"),
+        pytest.raises(subprocess.CalledProcessError),
     ):
-        with pytest.raises(subprocess.CalledProcessError):
-            cr.ColabRunner(repo_root=tmp_path).run(spec_int)
+        cr.ColabRunner(repo_root=tmp_path).run(spec_int)
 
     # Second run without force_rerun=True must refuse before allocating a VM
     with mock.patch.object(cr.ColabRunner, "_run_cli") as m_cli:

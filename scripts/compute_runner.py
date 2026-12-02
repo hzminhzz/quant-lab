@@ -1432,7 +1432,7 @@ def _parse_session_names(stdout: str) -> set[str]:
     names: set[str] = set()
     for line in (stdout or "").splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("[colab]") or stripped.startswith("─"):
+        if not stripped or stripped.startswith(("[colab]", "─")):
             continue
         first_tok = stripped.split()[0].strip("[]")
         if first_tok and first_tok != "?":

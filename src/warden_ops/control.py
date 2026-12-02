@@ -11,7 +11,14 @@ from pathlib import Path
 
 from pydantic import JsonValue, ValidationError
 
-from warden_ops.control_contracts import Blocker, JobStatus, Result, capabilities, digest, parse_request
+from warden_ops.control_contracts import (
+    Blocker,
+    JobStatus,
+    Result,
+    capabilities,
+    digest,
+    parse_request,
+)
 from warden_ops.readonly import open_readonly
 
 

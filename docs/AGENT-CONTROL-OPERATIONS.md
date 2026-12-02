@@ -125,7 +125,9 @@ They are not a second supported release path.
    This refreshes unsigned checksums only; it refuses existing signature/approval metadata.
    Run `uv run --frozen python -m warden_ops.verification --fast` before expensive checks.
    It checks installed imports and lock versions, isolated fixture setup, fatal Ruff rules,
-   protected inventory/AST and complete test collection. It is not a release receipt.
+   pinned ty 1.0.0 over every owned Python file, protected inventory/AST and complete test
+   collection. A missing, empty or narrowed ty run fails; the receipt records its version,
+   file count and scope digest. See [Python types](PYTHON-TYPES.md). It is not a release receipt.
 2. Commit reviewed source. Build an immutable candidate with the existing builder; integrate
    only after the full candidate gate, then verify the exact integrated commit for activation.
    Prepare a separate environment for this release outside the mutable checkout. Use

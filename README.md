@@ -103,7 +103,9 @@ uv run --frozen warden --help
 uv run --frozen warden check-worktree
 uv run --frozen warden status --json
 
-# Run test suite (parallel via pytest-xdist: -n 4 --dist worksteal) and lint
+# Fast engineering loop, then focused/full tests in an isolated checkout
+uv run --frozen ruff check --select E9,F63,F7,F82 src scripts tests strategies
+uv run --frozen ty check
+uv run --frozen python -m warden_ops.verification --fast
 uv run --frozen pytest -q
-uv run --frozen ruff check src/ tests/
 ```

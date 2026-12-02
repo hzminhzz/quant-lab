@@ -44,6 +44,12 @@
   checkout's CLI, MCP or legacy scheduler. Report caller checkout and runtime separately.
   See [operations](docs/AGENT-CONTROL-OPERATIONS.md) for exact commands, lifecycle,
   release receipts, writer quiescence, halt/recovery and known legacy limitations.
+- Use the frozen Astral engineering loop: `uv run --frozen ruff check --select E9,F63,F7,F82 src scripts tests strategies`,
+  `uv run --frozen ty check`, then focused pytest and the native appliance verification.
+  `uv run --frozen python -m warden_ops.verification --fast` requires ty 1.0.0, a positive
+  complete owned-file count, protected inventory/AST and the full collected test inventory.
+  Type coverage includes every owned file in `src`, `scripts`, `tests` and `strategies`;
+  do not exclude failures or add blanket ignores. See [Python types](docs/PYTHON-TYPES.md).
 - Refresh the unsigned integrity inventory via `warden generate-manifest --maintenance`;
   never invent a scientific signature or alter existing approval metadata.
   Check changed paths, protected inventory/AST, targeted regressions and exact full

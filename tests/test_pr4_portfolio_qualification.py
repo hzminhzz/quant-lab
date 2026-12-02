@@ -12,6 +12,7 @@ import json
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
+from argparse import Namespace
 from types import SimpleNamespace
 
 import numpy as np
@@ -305,10 +306,10 @@ def _build_three_sleeve_fixture(
     run_ids: list[str] = []
     for spec_path in specs:
         review(runner, SimpleNamespace(**{**vars(f), "spec": spec_path}))
-        assert cmd_verify(SimpleNamespace(spec_yaml=str(spec_path), json=True), runner) == 0
+        assert cmd_verify(Namespace(spec_yaml=str(spec_path), json=True), runner) == 0
         res = runner.run_spec(spec_path)
         assert res.verdict in CANDIDATE_VERDICTS
-        assert cmd_audit_check(SimpleNamespace(run_id=res.run_id, json=True), runner) == 0
+        assert cmd_audit_check(Namespace(run_id=res.run_id, json=True), runner) == 0
         assert f.registry.causal_proof_for_run(res.run_id, f.repo)["verified"]
         run_ids.append(res.run_id)
 
@@ -718,7 +719,7 @@ def test_portfolio_batch_happy_path_cli_json_and_one_shot_replay_refusal(
 
     # Execute via cmd_qualify_portfolio --json
     exit_code = cmd_qualify_portfolio(
-        SimpleNamespace(
+        Namespace(
             run_ids=None,
             batch_id=batch_id,
             unseal_holdout=True,
@@ -892,9 +893,9 @@ def test_solo_v2_ratio_uses_daily_v2_metrics(tiny_repo, monkeypatch):
     _sign(f, monkeypatch)
     monkeypatch.chdir(f.repo)
 
-    assert cmd_verify(SimpleNamespace(spec_yaml=str(f.spec), json=True), runner) == 0
+    assert cmd_verify(Namespace(spec_yaml=str(f.spec), json=True), runner) == 0
     res = runner.run_spec(f.spec)
-    assert cmd_audit_check(SimpleNamespace(run_id=res.run_id, json=True), runner) == 0
+    assert cmd_audit_check(Namespace(run_id=res.run_id, json=True), runner) == 0
 
     assert res.gate_version == GATE_VERSION_V2
     with sqlite3.connect(f.registry.db_path) as conn:

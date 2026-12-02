@@ -153,7 +153,7 @@ def cmd_verify_causality(args: argparse.Namespace, runner: ExperimentRunner) -> 
         proof = runner.registry.causal_proof_for_run(args.run_id, runner.repo_root)
     state = "PASS" if proof["verified"] else "RUN_NOT_FOUND" if proof["reason"] == "run not found" else "NO_RUN_BOUND_PROOF"
     payload = {"run_id": args.run_id, "status": state, **proof}
-    print(json.dumps(envelope(proof["verified"], payload, "warden.verify-causality",
+    print(json.dumps(envelope(bool(proof["verified"]), payload, "warden.verify-causality",
                               "allow" if proof["verified"] else "deny")) if args.json else
           f"{payload['status']}: {proof['reason']}")
     return 0 if proof["verified"] else 1
@@ -1643,40 +1643,48 @@ def main(argv: list[str] | None = None) -> int:
                             runner, contract, h, json_output=bool(args.json)
                         )
         else:
-            if args.subcommand in {"status", "spec-status", "attempt-status", "verify-causality", "continue"}:
+            readonly_cmds = {
+                "status": cmd_status, "spec-status": cmd_spec_status,
+                "attempt-status": cmd_attempt_status, "verify-causality": cmd_verify_causality,
+                "continue": cmd_continue,
+            }
+            if args.subcommand in readonly_cmds:
                 from warden_ops.readonly import ReadOnlyResearchRegistry
 
                 runner = SimpleNamespace(
                     registry=ReadOnlyResearchRegistry(_default_db_path()),
                     repo_root=Path("."),
                 )
-            elif args.subcommand == "advance":
-                # advance leases per spec; the one-time construction/migration here is the
-                # only registry-wide window, and it closes before the batch starts.
-                with mutation_lease(_default_db_path()):
-                    try:
-                        require_mutation_context(Path.cwd(), _default_db_path())
-                    except (OSError, ValueError) as exc:
-                        print(f"REFUSED: {exc}", file=sys.stderr)
-                        code = 2
-                        return code
+                code = readonly_cmds[args.subcommand](args, runner)
+            else:
+                if args.subcommand == "advance":
+                    # advance leases per spec; close the construction window before the batch.
+                    with mutation_lease(_default_db_path()):
+                        try:
+                            require_mutation_context(Path.cwd(), _default_db_path())
+                        except (OSError, ValueError) as exc:
+                            print(f"REFUSED: {exc}", file=sys.stderr)
+                            code = 2
+                            return code
+                        runner = _get_runner(
+                            readonly=False,
+                            auto_preflight=bool(getattr(args, "auto_preflight", False)),
+                        )
+                else:
                     runner = _get_runner(
                         readonly=False,
                         auto_preflight=bool(getattr(args, "auto_preflight", False)),
                     )
-            else:
-                runner = _get_runner(
-                    readonly=False,
-                    auto_preflight=bool(getattr(args, "auto_preflight", False)),
-                )
-            cmds = {"status": cmd_status, "verify": cmd_verify, "screen": cmd_screen, "backtest": cmd_backtest, "advance": cmd_advance, "audit-check": cmd_audit_check, "continue": cmd_continue, "qualify": cmd_qualify,
+                cmds = {
+                    "verify": cmd_verify, "screen": cmd_screen, "backtest": cmd_backtest,
+                    "advance": cmd_advance, "audit-check": cmd_audit_check, "qualify": cmd_qualify,
                     "qualify-portfolio": cmd_qualify_portfolio,
                     "record-tier1-sweep": cmd_record_tier1_sweep,
-                    "attempt-status": cmd_attempt_status, "reconcile-attempt": cmd_attempt_status, "verify-causality": cmd_verify_causality,
+                    "reconcile-attempt": cmd_attempt_status,
                     "reconcile-screen": cmd_reconcile_screen,
-                    "spec-status": cmd_spec_status}
-            fn = cmds.get(args.subcommand)
-            code = fn(args, runner) if fn else 0
+                }
+                fn = cmds.get(args.subcommand)
+                code = fn(args, runner) if fn else 0
     except MutationBusy as exc:
         code = 75
         if getattr(args, "json", False):
@@ -1688,6 +1696,7 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         if lease_acquired:
+            assert active_lease is not None
             active_lease.__exit__(None, None, None)
         sys.stdout = sink.stream
         # Observability must never decide whether the command "worked".

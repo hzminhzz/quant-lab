@@ -552,7 +552,9 @@ def test_2026_partitions_are_never_opened(tmp_path: Path) -> None:
         "raw/klines/BBBUSDT/BBBUSDT-1h-2026-01.parquet",
     ]
     assert audit["funding"]["ignored_columns"] == []
-    assert pl.read_parquet(repo / outcome.dataset_path)["timestamp"].max() < CUTOFF
+    latest = pl.read_parquet(repo / outcome.dataset_path)["timestamp"].max()
+    assert isinstance(latest, datetime)
+    assert latest < CUTOFF
 
 
 def test_a_mislabelled_partition_cannot_smuggle_a_post_cutoff_bar(tmp_path: Path) -> None:
@@ -574,7 +576,9 @@ def test_a_mislabelled_partition_cannot_smuggle_a_post_cutoff_bar(tmp_path: Path
         "rows_clipped_at_or_after_cutoff"
     ] == 553  # the 552 February-dated rows of the January file, plus the smuggled one
     panel = pl.read_parquet(repo / outcome.dataset_path)
-    assert panel["timestamp"].max() < CUTOFF
+    latest = panel["timestamp"].max()
+    assert isinstance(latest, datetime)
+    assert latest < CUTOFF
 
     # Second line of defence: if a post-cutoff bar ever reached the gate, it fails closed.
     fenced = panel.drop("observed_sub_bars").with_columns(
@@ -1000,7 +1004,9 @@ def test_cli_data_build_retains_the_delisted_symbol_and_never_opens_later_partit
         "raw/funding/BBBUSDT/BBBUSDT-funding-2025-01.parquet",
     }
     dataset = pl.read_parquet(repo / value["dataset_path"])
-    assert dataset["timestamp"].max() < CUTOFF
+    latest = dataset["timestamp"].max()
+    assert isinstance(latest, datetime)
+    assert latest < CUTOFF
 
 
 def test_cli_data_build_survives_the_real_subprocess_path(tmp_path: Path) -> None:

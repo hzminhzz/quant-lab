@@ -227,7 +227,7 @@ def load_venue_policy(repo_root: Path = Path(".")) -> VenuePolicy:
             "malformed venue policy: temporal boundaries overlap or are out of order"
         )
 
-    rules = {}
+    rules: dict[tuple[str, CadenceBucket], VenueRules] = {}
     for asset_class, row in document.asset_classes.items():
         if not row.allow_leverage and row.max_gross_leverage > 1:
             raise VenuePolicyError(

@@ -574,8 +574,12 @@ def test_screen_and_backtest_execute_through_the_kernel(
 def repo_module(tmp_path: Path):
     """A trivially importable legacy module for the replay-refusal test."""
     import types
+    from collections.abc import Callable
 
-    module = types.ModuleType("legacy_fixture")
+    class LegacyModule(types.ModuleType):
+        generate_positions: Callable[..., dict[str, np.ndarray]]
+
+    module = LegacyModule("legacy_fixture")
     module.__file__ = str(tmp_path / "legacy_fixture.py")
 
     def generate_positions(panel_df, contract, **kwargs):
@@ -612,6 +616,8 @@ def _minimal_contract() -> EvaluationContract:
 
 class _LeakyFuturePeekPipeline:
     """A feature that peeks at the panel's final bar; the gate must always refuse it."""
+
+    prefix_proof: object
 
     def __init__(self) -> None:
         self.calls = 0

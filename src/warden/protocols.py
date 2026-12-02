@@ -9,7 +9,7 @@ forward-return labeling, IC evaluation, and ml4t.backtest.Engine execution.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
@@ -445,7 +445,7 @@ class _UniqueTimestampPanelCV:
         X: Any,
         y: Any = None,
         groups: Any = None,
-    ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    ) -> Generator[tuple[np.ndarray, np.ndarray], None, None]:
         _ = (X, y, groups)
         cv_ts = self._unique_ts[: self._val_end_idx]
         n_val = len(cv_ts) - self._val_start_idx
@@ -587,7 +587,7 @@ class _HoldoutRefitCV:
         X: Any,
         y: Any = None,
         groups: Any = None,
-    ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    ) -> Generator[tuple[np.ndarray, np.ndarray], None, None]:
         _ = (X, y, groups)
         start = self._val_start_idx
         cutoff = start - self._total_gap

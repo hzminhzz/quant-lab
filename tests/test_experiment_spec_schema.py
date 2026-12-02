@@ -62,7 +62,7 @@ def test_experiment_spec_accepts_exactly_the_allowed_fields() -> None:
     assert spec.param_grid == [{"lookback_bars": 3}, {"lookback_bars": 9}]
     # Frozen: an agent cannot mutate policy-relevant state after validation.
     with pytest.raises(ValidationError):
-        spec.model_class = "DeepModel"  # type: ignore[misc]
+        spec.model_class = "DeepModel"  # ty: ignore[invalid-assignment] — deliberate frozen-model violation
 
 
 @pytest.mark.parametrize("key", FORBIDDEN_KEYS)

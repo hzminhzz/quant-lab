@@ -47,11 +47,16 @@ def load_source_panel(source_dir: Path) -> pl.DataFrame:
 
 def salvage(contract_path, out_dir, source_dir=None, synthetic=False, update_contract=False):
     contract = load_contract(contract_path)
-    raw_panel = generate_canonical_market_panel() if synthetic else load_source_panel(source_dir)
+    if synthetic:
+        raw_panel = generate_canonical_market_panel()
+    else:
+        if source_dir is None:
+            raise ValueError("source_dir is required for non-synthetic salvage")
+        raw_panel = load_source_panel(source_dir)
     panel = normalize(raw_panel, asset_class=contract.asset_class)
     splits = {"exploratory": panel.filter(pl.col("timestamp") < contract.holdout_start),
               "holdout": panel.filter(pl.col("timestamp") >= contract.holdout_start)}
-    evidence = {"synthetic": synthetic, "schema": {k: str(v) for k, v in panel.schema.items()}}
+    evidence: dict = {"synthetic": synthetic, "schema": {k: str(v) for k, v in panel.schema.items()}}
     for name, frame in splits.items():
         if frame.is_empty():
             raise ValueError(f"{name} split is empty at the contract cutoff")

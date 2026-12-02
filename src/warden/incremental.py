@@ -258,7 +258,7 @@ def verify_artifacts(report, root):
     b = read_return_stream(report["benchmark_path"], root,
                            expected_sha256=report["benchmark"]["artifact_sha256"])
     clock = c.timestamps_ns
-    if (clock is None or not np.array_equal(clock, b.timestamps_ns)
+    if (clock is None or b.timestamps_ns is None or not np.array_equal(clock, b.timestamps_ns)
             or len(clock) != report["n_bars"]
             or not np.isfinite(c.net_returns).all() or not np.isfinite(b.net_returns).all()
             or hashlib.sha256(clock.astype("<i8").tobytes()).hexdigest() != report["raw_clock_sha256"]):

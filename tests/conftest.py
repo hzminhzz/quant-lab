@@ -265,7 +265,7 @@ def tiny_repo(tmp_path: Path):
             "embargo_bars": 1, "execution_delay_bars": 1, "taker_fee_bps": 1.0, "slippage_bps": 1.0,
             "data_snapshot_sha256": sha, "data_provenance": provenance}
         fields.update(contract_overrides or {})
-        contract = EvaluationContract(**fields)
+        contract = EvaluationContract.from_dict(fields)
         manifest = repo / "contracts" / "datasets" / f"{contract.contract_id}.json"
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"contract_id": contract.contract_id, "path": contract.exploratory_data_path,

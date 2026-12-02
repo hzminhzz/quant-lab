@@ -90,7 +90,9 @@ def prepare_panel(path: Path, symbol: str, frequency: str,
         .sort("ts")
         .collect()
     )
-    if df.is_empty() or df["ts"].min() > TRAIN_START + timedelta(days=1) or df["ts"].max() < VAL_END - timedelta(days=1):
+    first, last = df["ts"].min(), df["ts"].max()
+    if (df.is_empty() or not isinstance(first, datetime) or not isinstance(last, datetime)
+            or first > TRAIN_START + timedelta(days=1) or last < VAL_END - timedelta(days=1)):
         raise ValueError("CME source does not cover the frozen train/validation study")
     if df["symbol"].unique().to_list() != [symbol]:
         raise ValueError(f"Wrong CME symbol(s) in {path}")
@@ -133,9 +135,9 @@ def prepare_panel(path: Path, symbol: str, frequency: str,
     )
     panel = validate_ohlcv_panel(panel, "futures", max_return_threshold=0.20)
     panel = assign_multi_exchange_sessions(panel, {symbol: "CME_Equity"})
-    if panel.is_empty() or panel["timestamp"].max() >= VAL_END:
+    panel_last = panel["timestamp"].max()
+    if panel.is_empty() or not isinstance(panel_last, datetime) or panel_last >= VAL_END:
         raise ValueError("Derived panel violates the frozen validation cutoff")
-    first, last = df["ts"].min(), df["ts"].max()
     audit = SourceAudit(str(path), digest, symbol, len(df), first.isoformat(),
                         last.isoformat(), missing_minutes, big_gaps)
     return panel, audit
@@ -231,7 +233,7 @@ def stage(symbol: str, frequency: str, repo_root: Path, ml4t_root: Path | None =
     }
     if commit_files:
         from warden.contracts import EvaluationContract
-        EvaluationContract(**spec)
+        EvaluationContract.from_dict(spec)
         data_dest = repo_root / data_rel
         # Refuse mismatched existing contract/manifest before materializing the panel.
         contract_bytes = yaml.safe_dump(spec, sort_keys=False).encode()

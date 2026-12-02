@@ -11,7 +11,7 @@ import fcntl
 import hashlib
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -32,7 +32,7 @@ def lease_path(db_path: Path) -> Path:
 
 
 @contextmanager
-def mutation_lease(db_path: Path) -> Iterator[None]:
+def mutation_lease(db_path: Path) -> Generator[None, None, None]:
     """Admit a single registry mutation, or raise without waiting or retrying.
 
     Deliberately non-reentrant: callers must not pre-acquire the lease when an

@@ -305,9 +305,12 @@ def _extreme_returns(frame: pl.DataFrame, spec: DatasetSpec) -> dict[str, Any]:
             f"{violations.height} bars exceed max_abs_bar_return {threshold} by asset {details}; "
             "cover them with an explicit_anomaly_filter (audited) or fix the source"
         )
+    maximum = worst["max_abs"].max()
+    if maximum is not None and not isinstance(maximum, (int, float)):
+        raise QualityGateError("max_abs_bar_return must be numeric")
     return {
         "threshold": threshold,
-        "max_abs_bar_return": float(worst["max_abs"].max() or 0.0),
+        "max_abs_bar_return": float(maximum or 0.0),
         "violations": 0,
     }
 
@@ -488,6 +491,11 @@ def _resample(frame: pl.DataFrame, spec: DatasetSpec) -> tuple[pl.DataFrame, dic
     if kept.is_empty():
         raise QualityGateError("resampling produced no bin")
     observed = kept["observed_sub_bars"]
+    minimum_observed, maximum_observed = observed.min(), observed.max()
+    if minimum_observed is not None and not isinstance(minimum_observed, int):
+        raise QualityGateError("minimum observed sub-bar count must be an integer")
+    if maximum_observed is not None and not isinstance(maximum_observed, int):
+        raise QualityGateError("maximum observed sub-bar count must be an integer")
     anchor = spec.session_anchor
     return kept, {
         "enabled": True,
@@ -500,8 +508,8 @@ def _resample(frame: pl.DataFrame, spec: DatasetSpec) -> tuple[pl.DataFrame, dic
         "grouping": "session_close" if anchor is not None else "utc_grid",
         "daily_roll_anchor": None if anchor is None else anchor.text,
         "min_sub_bars": minimum,
-        "sub_bars_min": int(observed.min() or 0),
-        "sub_bars_max": int(observed.max() or 0),
+        "sub_bars_min": minimum_observed or 0,
+        "sub_bars_max": maximum_observed or 0,
         "dropped_bins": dropped.height,
         "dropped_source_rows": int(dropped["observed_sub_bars"].sum() or 0),
         "source_rows": frame.height,
@@ -561,8 +569,8 @@ def _fence(frame: pl.DataFrame, spec: DatasetSpec, role: WindowRole) -> dict[str
     start, end = _window_bounds(spec, role)
     earliest = frame["timestamp"].min()
     latest = frame["timestamp"].max()
-    if earliest is None or latest is None:
-        raise QualityGateError("panel has no timestamps after the gate")
+    if not isinstance(earliest, datetime) or not isinstance(latest, datetime):
+        raise QualityGateError("panel has no valid datetime bounds after the gate")
     if earliest < start:
         raise QualityGateError(
             f"{role} panel starts at {earliest}, before {role}_start {start.isoformat()}; "

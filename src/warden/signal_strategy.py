@@ -9,6 +9,7 @@ and ``CausalRulesStrategy`` protocol proofs.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any
 
 import polars as pl
@@ -36,6 +37,10 @@ def safe_gross_cap(contract: EvaluationContract, requested: float = 0.95) -> flo
     return min(req, max(0.05, ceiling - 1e-3))
 
 
+class _SignalRuntime(Strategy):
+    compute_signals: Callable[[pl.DataFrame], pl.DataFrame]
+
+
 class SignalStrategyBase:
     """Base adapter satisfying ``CausalRulesStrategy`` with DataFeed ``signals_df``."""
 
@@ -60,18 +65,18 @@ class SignalStrategyBase:
             .sort("timestamp", "asset")
         )
 
-    def _build_runtime(self, contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
+    def _build_runtime(self, contract: EvaluationContract, params: dict[str, Any]) -> _SignalRuntime:
         raise NotImplementedError
 
     def configure_strategy(self, contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
         runtime = self._build_runtime(contract, params)
         frozen_params = dict(params)
         outer = self
-        runtime.compute_signals = lambda feed_df: outer.compute_signals(feed_df, frozen_params)  # type: ignore[attr-defined]
+        runtime.compute_signals = lambda feed_df: outer.compute_signals(feed_df, frozen_params)
         return runtime
 
 
-class _TopKRuntime(Strategy):
+class _TopKRuntime(_SignalRuntime):
     def __init__(self, *, top_k: int, cadence_bars: int, max_gross: float) -> None:
         self._top_k = int(top_k)
         self._cadence = int(cadence_bars)
@@ -130,7 +135,7 @@ class TopKSignalStrategy(SignalStrategyBase):
     def score_expr(self, params: dict[str, Any]) -> pl.Expr:
         raise NotImplementedError("Override score_expr() or compute_signals()")
 
-    def _build_runtime(self, contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
+    def _build_runtime(self, contract: EvaluationContract, params: dict[str, Any]) -> _TopKRuntime:
         top_k = int(params.get("top_k", 2))
         cadence = int(params.get("rebalance_cadence_bars", 1))
         if top_k < 1 or cadence < 1:
@@ -139,7 +144,7 @@ class TopKSignalStrategy(SignalStrategyBase):
         return _TopKRuntime(top_k=top_k, cadence_bars=cadence, max_gross=max_gross)
 
 
-class _EventRuntime(Strategy):
+class _EventRuntime(_SignalRuntime):
     def __init__(self, *, hold_bars: int, weight: float, max_gross: float) -> None:
         self._hold_bars = int(hold_bars)
         self._weight_size = float(weight)
@@ -204,7 +209,7 @@ class EventSignalStrategy(SignalStrategyBase):
 
     portfolio_coupled: bool = True
 
-    def _build_runtime(self, contract: EvaluationContract, params: dict[str, Any]) -> Strategy:
+    def _build_runtime(self, contract: EvaluationContract, params: dict[str, Any]) -> _EventRuntime:
         hold_bars = int(params.get("hold_bars", 4))
         weight = float(params.get("weight", 0.20))
         if hold_bars < 1 or weight <= 0.0 or weight > 1.0:

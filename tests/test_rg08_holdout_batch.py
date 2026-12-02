@@ -4,7 +4,7 @@ import hmac
 import json
 import sqlite3
 from datetime import timedelta
-from types import SimpleNamespace
+from argparse import Namespace
 
 import numpy as np
 import polars as pl
@@ -94,13 +94,13 @@ def candidate(tiny_repo, incremental=False, *, monkeypatch=None, stronger_benchm
 
         sign(f, monkeypatch)
         monkeypatch.chdir(f.repo)
-        assert cmd_verify(SimpleNamespace(spec_yaml=str(f.spec), json=True), runner) == 0
+        assert cmd_verify(Namespace(spec_yaml=str(f.spec), json=True), runner) == 0
     result = runner.run_spec(f.spec)
     assert result.verdict == "CANDIDATE_FOR_QUALIFICATION"
     if monkeypatch is not None:
         from warden.cli import cmd_audit_check
 
-        assert cmd_audit_check(SimpleNamespace(run_id=result.run_id, json=True), runner) == 0
+        assert cmd_audit_check(Namespace(run_id=result.run_id, json=True), runner) == 0
         assert f.registry.causal_proof_for_run(result.run_id, f.repo)["verified"]
     return f, runner, result.run_id
 

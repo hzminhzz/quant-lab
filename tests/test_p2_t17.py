@@ -296,16 +296,19 @@ def test_spec_digest_is_canonical_and_content_sensitive() -> None:
 
 def test_spec_refuses_naive_offgrid_and_overlapping_windows() -> None:
     naive = _spec_doc()
+    assert isinstance(naive["time_window"], dict)
     naive["time_window"]["start_inclusive"] = "2025-01-02T00:00:00"
     with pytest.raises(DatasetSpecError, match="explicit timezone"):
         parse_dataset_spec(naive)
 
     offgrid = _spec_doc()
+    assert isinstance(offgrid["time_window"], dict)
     offgrid["time_window"]["start_inclusive"] = "2025-01-02T00:07:00Z"
     with pytest.raises(DatasetSpecError, match="aligned"):
         parse_dataset_spec(offgrid)
 
     overlap = _spec_doc()
+    assert isinstance(overlap["time_window"], dict)
     overlap["time_window"]["holdout_start_inclusive"] = "2025-01-02T02:00:00Z"
     with pytest.raises(DatasetSpecError, match="time_window must satisfy"):
         parse_dataset_spec(overlap)
@@ -346,6 +349,7 @@ def test_protected_and_escaping_source_paths_are_refused(path: str) -> None:
         canonical_source_path(path)
 
     document = _spec_doc()
+    assert isinstance(document["source"], dict)
     document["source"]["inputs"]["es"]["path"] = path
     with pytest.raises(DatasetSpecError):
         parse_dataset_spec(document)
@@ -409,7 +413,9 @@ def test_output_directory_naming_protected_data_is_refused(tmp_path: Path) -> No
 
 def test_non_utc_raw_inputs_convert_by_instant_without_relabelling() -> None:
     frame = _frame(tz="Asia/Tokyo")
-    assert frame.schema["timestamp"].time_zone == "Asia/Tokyo"
+    timestamp_type = frame.schema["timestamp"]
+    assert isinstance(timestamp_type, pl.Datetime)
+    assert timestamp_type.time_zone == "Asia/Tokyo"
     outcome = run_quality_gate(frame, _spec())
     assert outcome.report["time"]["raw_timezone_converted_from"] == "Asia/Tokyo"
     assert outcome.report["time"]["timezone"] == "UTC"
@@ -491,8 +497,10 @@ def test_resampling_is_left_closed_left_labelled_with_observed_sub_bars() -> Non
     assert first["timestamp"] == START
     assert first["open"] == pytest.approx(float(raw_es["open"][0]))
     assert first["close"] == pytest.approx(float(raw_es["close"][2]))
-    assert first["high"] == pytest.approx(float(raw_es["high"][:3].max()))
-    assert first["low"] == pytest.approx(float(raw_es["low"][:3].min()))
+    high, low = raw_es["high"][:3].max(), raw_es["low"][:3].min()
+    assert isinstance(high, (int, float)) and isinstance(low, (int, float))
+    assert first["high"] == pytest.approx(float(high))
+    assert first["low"] == pytest.approx(float(low))
     assert first["volume"] == pytest.approx(300.0)
     assert first["observed_sub_bars"] == 3
 
@@ -611,7 +619,7 @@ def test_adapter_registry_is_pluggable_and_refuses_unknown_names(tmp_path: Path)
         def __init__(self, *, fs=None) -> None:
             self.fs = fs
 
-        def load(self, spec):  # pragma: no cover - registration only
+        def load(self, spec, *, source=None):  # pragma: no cover - registration only
             raise NotImplementedError
 
     register_source_adapter("toy")(ToyAdapter)

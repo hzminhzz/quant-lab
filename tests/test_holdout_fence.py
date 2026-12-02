@@ -12,6 +12,7 @@ import hashlib
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -159,8 +160,7 @@ def _fenced_repo(tmp_path: Path, panel: pl.DataFrame, contract: EvaluationContra
     data_path.parent.mkdir(parents=True, exist_ok=True)
     panel.write_parquet(data_path)
     sha = hashlib.sha256(data_path.read_bytes()).hexdigest()
-    pinned = EvaluationContract(**{**contract.__dict__, "data_provenance": "verified_market",
-                                   "data_snapshot_sha256": sha})
+    pinned = replace(contract, data_provenance="verified_market", data_snapshot_sha256=sha)
     (repo / "contracts").mkdir(parents=True, exist_ok=True)
     (repo / "contracts" / "fence_fx_v1.yaml").write_text(yaml.safe_dump(pinned.__dict__), encoding="utf-8")
     (repo / "contracts" / "datasets").mkdir(parents=True, exist_ok=True)
@@ -229,7 +229,7 @@ def test_holdout_resolution_reason_is_used_for_an_unpinned_manifest(tmp_path: Pa
     panel.write_parquet(tmp_path / "data" / "exploratory" / "fence_fx.parquet")
     sha = hashlib.sha256((tmp_path / "data" / "exploratory" / "fence_fx.parquet").read_bytes()).hexdigest()
     contract = _contract(data_snapshot_sha256=sha)
-    contract = EvaluationContract(**{**contract.__dict__, "data_provenance": "verified_market"})
+    contract = replace(contract, data_provenance="verified_market")
     (tmp_path / "contracts" / "datasets").mkdir(parents=True, exist_ok=True)
     (tmp_path / "contracts" / "datasets" / "FENCE_FX_V1.json").write_text(json.dumps({
         "contract_id": contract.contract_id, "path": contract.exploratory_data_path,

@@ -598,12 +598,14 @@ def test_kernel_memo_never_serves_a_validation_tape_to_a_refit_qualification(
     window = slice(WARMUP_BARS, WARMUP_BARS + HOLDOUT_BARS)
 
     validation = kernel.run(mod, panel, ts, assets, contract, window, {}, protocol="causal_model")
+    assert validation.model_refit is not None
     assert validation.model_refit["mode"] == "walk_forward"
 
     refit = kernel.run(
         mod, panel, ts, assets, contract, window, {}, protocol="causal_model",
         refit_mode="purged_expanding",
     )
+    assert refit.model_refit is not None
     assert refit.model_refit["mode"] == "purged_expanding"
     # A memo hit would have reused the validation tape and its schedule evidence.
     assert kernel.engine_runs == 2

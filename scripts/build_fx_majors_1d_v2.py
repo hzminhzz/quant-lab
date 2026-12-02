@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import polars as pl
@@ -86,7 +87,10 @@ def build(store: Path = STORE) -> tuple[pl.DataFrame, dict]:
         raise ValueError(f"pairs with no exploratory rows: {sorted(counts)}")
 
     # calibration: bars per year, and the single-bar count the contract must not exceed
-    span_days = (exploratory["timestamp"].max() - exploratory["timestamp"].min()).days
+    first, last = exploratory["timestamp"].min(), exploratory["timestamp"].max()
+    if not isinstance(first, datetime) or not isinstance(last, datetime):
+        raise ValueError("exploratory timestamps must be non-null datetimes")
+    span_days = (last - first).days
     bpy = exploratory.height / len(FX_PAIRS) / (span_days / 365.25)
     stats = {
         "rows": exploratory.height,

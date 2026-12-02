@@ -62,6 +62,7 @@ def test_cli_and_mcp_observe_share_the_same_application(cli_repo, monkeypatch, c
     cli = json.loads(capsys.readouterr().out)
     reply = adapter._handle({"id": 1, "method": "tools/call",
                              "params": {"name": "warden_control", "arguments": payload}})
+    assert reply is not None
     mcp = json.loads(reply["result"]["content"][0]["text"])
     assert cli["value"]["ledger"] == mcp["value"]["ledger"]
     assert cli["source"] == mcp["source"] == "warden.control"

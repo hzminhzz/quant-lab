@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -33,7 +34,9 @@ def test_authorize_allowlist_deny_and_approval():
 
 def test_every_subcommand_has_json_flag():
     parser = build_parser()
-    for name, sub in parser._subparsers._group_actions[0].choices.items():
+    subparsers = next(action for action in parser._actions
+                      if isinstance(action, argparse._SubParsersAction))
+    for name, sub in subparsers.choices.items():
         assert "json" in [a.dest for a in sub._actions], f"{name} lost --json"
 
 

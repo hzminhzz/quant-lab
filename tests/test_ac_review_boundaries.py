@@ -89,6 +89,35 @@ def test_environment_identity_binds_dependency_code_not_only_version(tmp_path):
     assert _environment(python) != before
 
 
+@pytest.mark.parametrize("minor, allowed", [("3.13", False), ("3.14", True), ("3.15", False)])
+def test_environment_inventory_allows_only_exact_cpython_314_alias(tmp_path, minor, allowed):
+    from warden_ops.environment import _inventory
+
+    root = tmp_path / "environment"
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    python = bin_dir / "python"
+    python.write_bytes(b"synthetic interpreter")
+    interpreter = {"minor": minor, "resolved": python.resolve()}
+    before = _inventory(root, interpreter=interpreter)
+    alias = bin_dir / "𝜋thon"
+    alias.symlink_to("python")
+    if allowed:
+        after = _inventory(root, interpreter=interpreter)
+        assert after["entries"] == before["entries"] + 1
+        assert after["sha256"] != before["sha256"]
+        alias.unlink()
+        other = bin_dir / "other"
+        other.write_bytes(b"different interpreter")
+        alias.symlink_to("other")
+    with pytest.raises(ValueError, match="unexpected dependency symlink"):
+        _inventory(root, interpreter=interpreter)
+    alias.unlink()
+    (bin_dir / "arbitrary").symlink_to("python")
+    with pytest.raises(ValueError, match="unexpected dependency symlink"):
+        _inventory(root, interpreter=interpreter)
+
+
 def test_lost_supervisor_before_dispatch_recovers_via_control(tiny_repo):
     from tests.test_ac03_actions import prepare
 

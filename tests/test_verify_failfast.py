@@ -63,9 +63,9 @@ def test_verify_spec_mismatched_hypothesis_contract_fails_before_data_or_cache(
     from warden import leakage, market_data, strategy_loader
 
     case = tiny_repo()
-    other_contract = EvaluationContract(
-        **{**case.contract.__dict__, "contract_id": "OTHER_V1"}
-    )
+    from dataclasses import replace
+
+    other_contract = replace(case.contract, contract_id="OTHER_V1")
     case.registry.register_contract(other_contract)
     case.registry.register_hypothesis(
         HypothesisSpec(

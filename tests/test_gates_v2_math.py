@@ -52,7 +52,8 @@ def _psr_scalar(result: object) -> float:
     for attr in ("probability", "psr", "value"):
         if hasattr(result, attr):
             return float(getattr(result, attr))
-    return float(result)  # type: ignore[arg-type]
+    assert isinstance(result, (int, float, np.floating))
+    return float(result)
 
 
 def _clean_daily_returns(sr_ann: float, n_days: int = 504, seed: int = 1111) -> np.ndarray:
@@ -303,7 +304,9 @@ def test_sparse_tim_15pct_alpha_passes_while_3_day_fluke_fails() -> None:
     )
     assert rep.passed is True
     assert rep.metrics["winsor_sharpe_2p5"] is not None
+    assert isinstance(rep.metrics["winsor_sharpe_2p5"], (int, float))
     assert rep.metrics["winsor_sharpe_2p5"] > 0.5
+    assert isinstance(rep.metrics["top5_gp_share"], (int, float))
     assert rep.metrics["top5_gp_share"] < 0.45
 
     fluke_net = np.zeros(n_days, dtype=float)
@@ -362,6 +365,7 @@ def test_single_day_miracle_rejected_by_ex_best_day_net() -> None:
     r[50] = 0.12
     rep = evaluate_stage1_rules_v2(r, r + 0.00001, positions=np.ones(n_days), bars_per_day=1)
     assert rep.passed is False
+    assert isinstance(rep.metrics["ex_best_day_net"], (int, float))
     assert rep.metrics["ex_best_day_net"] < 0.0
 
 
@@ -379,6 +383,7 @@ def test_cost_coverage_ratio_and_sub_cost_rejection() -> None:
     n2 = g2 - 0.0008  # CCR ~ 1.25 < 1.50
     rep = evaluate_stage1_rules_v2(n2, g2, positions=np.ones(252), bars_per_day=1)
     assert rep.passed is False
+    assert isinstance(rep.metrics["cost_coverage_ratio"], (int, float))
     assert rep.metrics["cost_coverage_ratio"] < 1.50
 
 

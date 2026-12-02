@@ -31,6 +31,7 @@ dev = [
     "pytest",
     "pytest-xdist>=3.8.0",
     "ruff",
+    "ty==1.0.0",
 ]
 
 [project.scripts]
@@ -50,3 +51,16 @@ addopts = "-n 4 --dist worksteal"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ty.environment]
+python-version = "3.12"
+root = ["src", ".", "scripts", "scripts/aistudio", "tests"]
+
+[tool.ty.src]
+include = ["src", "scripts", "tests", "strategies"]
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"

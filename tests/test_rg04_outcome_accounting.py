@@ -121,7 +121,7 @@ def test_concurrent_reservation_and_interrupted_scenario(pre_rg05_policy, tiny_r
 
 def test_failed_finalization_exposes_no_cli_performance(pre_rg05_policy, tiny_repo, monkeypatch, capsys):
     import sqlite3
-    from types import SimpleNamespace
+    from argparse import Namespace
 
     from warden import cli
     from warden.runner import ExperimentRunner
@@ -132,7 +132,7 @@ def test_failed_finalization_exposes_no_cli_performance(pre_rg05_policy, tiny_re
                      "BEGIN SELECT RAISE(ABORT,'injected finalization fault'); END")
     runner = ExperimentRunner(registry=f.registry, repo_root=f.repo)
     monkeypatch.setattr(cli, "check_worktree", lambda: True)
-    rc = cli.cmd_backtest(SimpleNamespace(spec_yaml=str(f.spec), json=True), runner)
+    rc = cli.cmd_backtest(Namespace(spec_yaml=str(f.spec), json=True), runner)
     captured = capsys.readouterr()
     assert rc == 1
     assert "WARDEN_RUN_COMPLETE" not in captured.out

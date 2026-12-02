@@ -86,9 +86,9 @@
         "sloc": 50
       },
       {
-        "lines": 58,
+        "lines": 60,
         "path": "tests/test_ac09_recovery.py",
-        "sloc": 53
+        "sloc": 55
       },
       {
         "lines": 70,
@@ -496,7 +496,7 @@
         "sloc": 1252
       }
     ],
-    "total_sloc": 27445
+    "total_sloc": 27447
   },
   "duplication_definition": "Exact normalized AST function bodies, ignoring leading docstrings, functions >=7 nonblank/non-comment source lines; same tests plus three outside helpers in both revisions. Excess lines=sum(cluster sizes)-largest member size.",
   "duplication_excess_baseline": 76,
@@ -593,7 +593,7 @@
     },
     {
       "obligation": "Runtime isolation, migration and recovery",
-      "disposition": "KEEP",
+      "disposition": "REWRITE",
       "owner": "warden_ops.appliance / environment / ledger_maintenance",
       "baseline_cases": 45,
       "sources": [
@@ -603,11 +603,11 @@
         "tests/test_ac09_migration.py",
         "tests/test_ac_review_boundaries.py"
       ],
-      "reason": "Crash points, mismatched runtime identities, writer quiescence and no-rewind recovery require distinct state transitions and installed-runtime checks.",
+      "reason": "Crash points, mismatched runtime identities, writer quiescence and no-rewind recovery require distinct state transitions and installed-runtime checks. Preserve the 15-second recovery deadline and all assertions; always cancel the fixture worker in finally when an assertion fails.",
       "id": 5,
       "candidate_cases": 45,
       "baseline_test_file_sloc": 893,
-      "candidate_test_file_sloc": 893
+      "candidate_test_file_sloc": 895
     },
     {
       "obligation": "Packaging and cross-repository adapters",
@@ -1141,7 +1141,7 @@
   "fault_experiments": {
     "original_revision": "eedde7d2a5225f162d9641f159a65f3babaf8597",
     "candidate_revision": "a5d74380b0cb05e64e1f04a0b2596f3f54ac6e16",
-    "later_change": "Only shadow input scaffolding and evidence; all fault-selected tests and production source unchanged.",
+    "later_change": "Shared shadow inputs and guaranteed recovery-fixture cleanup; the original five fault-selected tests and all production source remain unchanged.",
     "root": "artifacts/faults/ in the dedicated disposable checkout; machine-specific locations retained locally",
     "results": [
       {
@@ -1267,7 +1267,7 @@
   },
   "reviews": {
     "method": "Direct standards and specification review by executor; no delegation.",
-    "finding_resolved": "Preserve old exact 0.0 assertions in the parameterized neighbor family.",
+    "finding_resolved": "Preserve old exact 0.0 assertions in the parameterized neighbor family. Also guarantee fixture-worker cancellation after failed admission assertions, without changing the existing deadline.",
     "limits": "No global minimal-code theorem; 50% source target remains unmet. No active runtime obligation retired solely on static typing."
   },
   "unchanged_boundaries": [
@@ -1281,5 +1281,58 @@
     "scientific thresholds",
     "two optional live-data skips",
     "strict reviewed-strategy xfail"
-  ]
+  ],
+  "recovery_cleanup": {
+    "source_commit": "d4ff8ddd1826fa39af3bf617ddff1453bfb4ec3b",
+    "fault": "Expire only the disposable test's admission deadline immediately.",
+    "expected": "The original admission assertion must fail; the spawned worker must still be cancelled.",
+    "observed": {
+      "failed_tests": 1,
+      "pytest_seconds": 0.76,
+      "test_seconds": 0.503,
+      "worker_registered": true,
+      "states": [
+        "QUEUED",
+        "RUNNING",
+        "RUNNING",
+        "CANCEL_REQUESTED",
+        "STOPPED_REVIEW"
+      ],
+      "no_live_fixture_worker": true,
+      "junit_sha256": "9bcec6cebbe84d2f0f5f37a45754890b4bd0e8d6bb6daa2c7cbeacc5bd6d702c"
+    },
+    "restored": true,
+    "acceptance_deadline_seconds": 15
+  },
+  "prepublication_native_attempt": {
+    "test_source_commit": "1821bb463842cb1f52fd020daefa17f70d9ae033",
+    "release_id": "f03ca6e98de6048b4a5ac88cd966ca389d03de1b666ffdfde18965f400f51724",
+    "verification_id": "72930d15bdcf5a61f30365f1080c6cf76adac2e164be655401dbd3c897dfb84c",
+    "state": "FAILED",
+    "checks": {
+      "ast-boundaries": true,
+      "cache-performance-witness": true,
+      "collection-inventory": true,
+      "environment-integrity": true,
+      "environment-preflight": true,
+      "fast-source-checks": true,
+      "full-suite": false,
+      "protected-inventory": true,
+      "source-integrity": true,
+      "stage1-performance-witness": true
+    },
+    "collection_count": 1048,
+    "pytest_suite": {
+      "passed": 1042,
+      "failed": 1,
+      "skipped": 2,
+      "xfail": 1,
+      "seconds": 695.94
+    },
+    "witness": {
+      "passed": 2,
+      "seconds": 10.41
+    },
+    "reason": "Existing 15-second admission deadline failed; missing test cleanup waited for the fixture's 600-second resource limit. The original protection is retained and cancellation now runs in finally."
+  }
 }

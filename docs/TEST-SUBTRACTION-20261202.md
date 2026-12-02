@@ -2,7 +2,7 @@
 
 ## Result at the evidence commit
 
-**Implemented:** 1,356 maintained source lines removed, **4.71%** of the authoritative baseline. All eight identified substantial exact-body scaffolding clusters are eliminated. Every baseline case has a disposition. The **50% source target remains unmet**.
+**Implemented:** 1,354 maintained source lines removed, **4.70%** of the authoritative baseline. All eight identified substantial exact-body scaffolding clusters are eliminated. Every baseline case has a disposition. The **50% source target remains unmet**.
 
 This checkpoint records the completed implementation, direct reviews, focused verification and fault experiments. Exact-revision native acceptance and integration results belong to the resulting PR's evidence section; they must not be inferred from this pre-acceptance checkpoint. Do not deploy this change or run scored research as part of this campaign.
 
@@ -12,7 +12,7 @@ The owner approved autonomous test rationalization, isolated faults, commit/push
 
 - Authoritative baseline: `eedde7d2a5225f162d9641f159a65f3babaf8597`, fetched from `origin/main`. Historical counts in the request were not used as current truth.
 - Candidate: branch `refactor/test-subtraction-20261202`. Machine-specific workspace locations remain in the local checkpoint.
-- Implementation commits: `644c113c34433b804ffc59289643c91d8ad7ca84`, `a5d74380b0cb05e64e1f04a0b2596f3f54ac6e16`, `9960b0f664e95c0c1aa01681ed803c10ed1deada`.
+- Implementation commits: `644c113c34433b804ffc59289643c91d8ad7ca84`, `a5d74380b0cb05e64e1f04a0b2596f3f54ac6e16`, `9960b0f664e95c0c1aa01681ed803c10ed1deada`, `d4ff8ddd1826fa39af3bf617ddff1453bfb4ec3b`.
 - All faults ran in a dedicated disposable checkout. Every fault was restored; no fault is committed.
 - The canonical checkout, concurrent worktrees and unrelated untracked work are preserved.
 - Initial unscoped canonical Git status emitted a permission-denied warning for an untracked holdout directory. No contents were read. Subsequent canonical inspection used explicit source paths and no untracked enumeration.
@@ -25,8 +25,8 @@ Count nonblank physical lines excluding comment-only lines. Include docstrings, 
 
 | Metric | Baseline | Candidate | Change |
 |---|---:|---:|---:|
-| Maintained tests, fixtures and outside helpers | 28,801 | 27,445 | −1,356 / −4.71% |
-| Source under tests | 27,072 | 25,716 | −1,356 |
+| Maintained tests, fixtures and outside helpers | 28,801 | 27,447 | −1,354 / −4.70% |
+| Source under tests | 27,072 | 25,718 | −1,354 |
 | Outside verification/helper modules | 1,729 | 1,729 | 0 |
 | Standalone shared/helper modules including conftest and outside helpers | 2,128 | 2,287 | +159 |
 | Substantial exact-body duplicate clusters | 8 | 0 | −100% |
@@ -50,6 +50,8 @@ The earlier Epoch 2 deletion of 20,750 test lines is historical context, **not c
 4. **Neighbor stability:** the old sequential function's seven scenarios become seven named parameter rows; add zero-tail, exact/below 0.70 retention, zero-baseline and nonfinite-neighbor boundaries. Preserve exact zero assertions as well as approximate nonzero arithmetic. One old node maps to 12 new nodes. No scientific constant changes.
 5. **Shadow inputs:** reuse the existing shadow helper's OHLCV generator and scheduled-order strategy. All 20 shadow test-function ASTs, independent financial calculations and optional real-data checks remain unchanged. Eighteen comparisons establish identical schemas/values and broker-event sequences for empty, one-bar, quoted, unquoted, long/short, zero-order and stop-rule states.
 
+6. **Recovery cleanup:** always cancel the real fixture worker in a finally block when admission assertions fail. Preserve the original 15-second deadline, real OS cancellation, debt, no-replay and no-selection assertions. A deliberately expired deadline still fails while the registered worker moves through CANCEL_REQUESTED to STOPPED_REVIEW; the failed pytest run returns in 0.76 seconds without a live fixture worker.
+
 The native collection delta is exactly 1,036 unchanged IDs plus the one-to-12 neighbor mapping. The complete baseline node list and the explicit delta reconstruct the candidate inventory without a second redundant node dump.
 
 ## Complete family dispositions
@@ -62,7 +64,7 @@ The JSON evidence contains each family's exact source paths and owner. Cases inc
 | 2. Idempotent admission through every interface | KEEP | 7 → 7 | 191 | Lost acknowledgements, races and CLI/MCP routing must preserve one admission and one charge; unit outcomes cannot establish transaction and interface ordering. |
 | 3. Job resources and owned process lifecycle | KEEP | 11 → 11 | 192 | CPU reservations, fencing, orphan processes, cancellation and uncertain effects require real processes and durable state. |
 | 4. Unsigned releases and native verification | KEEP | 28 → 28 | 324 | Source and installed dependency bytes, exact selection, checker execution and complete scope are separate acceptance failures; ty does not replace payload validation. |
-| 5. Runtime isolation, migration and recovery | KEEP | 45 → 45 | 893 | Crash points, mismatched runtime identities, writer quiescence and no-rewind recovery require distinct state transitions and installed-runtime checks. |
+| 5. Runtime isolation, migration and recovery | REWRITE | 45 → 45 | 895 | Crash points, mismatched runtime identities, writer quiescence and no-rewind recovery require distinct state transitions and installed-runtime checks. Preserve the 15-second recovery deadline and all assertions; always cancel the fixture worker in finally when an assertion fails. |
 | 6. Packaging and cross-repository adapters | KEEP | 23 → 23 | 495 | Wheel entry points, executable permissions, unmanaged collisions, path traversal and adapter contracts are installation effects, not redundant import checks. |
 | 7. Remote compute boundaries | KEEP | 14 → 14 | 603 | Lease/idempotency, tar containment, clock selection, cache closure, remote failures and teardown are separate counterexamples; the synthetic pilot remains a distinct external transport witness. |
 | 8. Policy, audit and CLI/MCP refusal semantics | KEEP | 55 → 55 | 573 | Typed allowlists, reviewed Git boundary, exact exit codes, no dispatch on refusal and audit failures are observable API obligations. |
@@ -135,6 +137,12 @@ Exact failed node names and JUnit/log SHA-256 values are in the candidate JSON. 
 
 Use the actual configured ty gate. Its existing tests show real invalid calls, returns, protocol implementations and assignments are rejected, while permissive Pydantic constructors and untyped-call paths still need runtime checks. Nothing here retires schema, numerical, financial or authorization behavior on static-analysis assumptions.
 
+### Prepublication native attempt
+
+Native verification of the prepublication candidate failed only the existing admission deadline: 1,042 suite cases passed, one failed, two skipped and one xfailed; both serial witnesses passed. All other nine native checks were green. Receipt `72930d15bdcf5a61f30365f1080c6cf76adac2e164be655401dbd3c897dfb84c`, release `f03ca6e98de6048b4a5ac88cd966ca389d03de1b666ffdfde18965f400f51724`, source `1821bb463842cb1f52fd020daefa17f70d9ae033`. The full suite took 695.94 seconds because the failed assertion left its fixture worker running until the 600-second job limit.
+
+The cleanup fix preserves that failure and terminates the fixture promptly. The final environment also compiles dependency bytecode during frozen installation, before making it read-only; no installed bytes change during acceptance. No timing threshold, native partition or acceptance rule is relaxed. The exact final publication revision still requires a passing native receipt.
+
 ### Baseline limitations retained
 
 Three baseline attempts are recorded without relabeling them green:
@@ -149,7 +157,7 @@ The two optional real-data skips and the reviewed liquidation strict xfail remai
 
 ## Safe subtraction boundary and unresolved target
 
-The demonstrated reduction is **4.71%, not 50%**. Reaching 50% would require removing another **13,045 source lines** from the candidate. The evidence does not justify deleting that protection.
+The demonstrated reduction is **4.70%, not 50%**. Reaching 50% would require removing another **13,047 source lines** from the candidate. The evidence does not justify deleting that protection.
 
 The remaining source belongs to the explicitly mapped behavioral families above, three existing verification helpers, active synthetic fixtures and 20 resolved pytest fixture definitions. Large families encode different clocks, immutable identities, rejection boundaries, historical schemas, process states or financial outcomes. The source audit found no further unreferenced top-level helper: apparent candidates resolve to imported aliases. Constructor inventory found 28 EvaluationContract, 10 ExperimentResult and 35 HypothesisSpec constructions; even deleting all 979 physical constructor lines would not close the gap, and differing costs, identities, budgets and time windows make those states non-equivalent.
 
@@ -160,7 +168,7 @@ Automatic approval review rejected two broader proposals:
 
 Those rejected deletions/replacements were not applied. All their assertions and cases remain. The later shadow change shares only proven-equivalent inputs and leaves all 20 test functions unchanged. The strict liquidation xfail also remains because changing the reviewed strategy is outside authorization.
 
-This is the measured limit of the demonstrated safe retirements and consolidations in this campaign, **not a proof that 27,445 lines is a global minimum**. Further reductions would need new behavioral equivalence or stronger replacement evidence for the listed remaining obligations. The 50% objective is therefore explicitly unresolved rather than manufactured through deletion, compressed formatting, moved code or weakened acceptance.
+This is the measured limit of the demonstrated safe retirements and consolidations in this campaign, **not a proof that 27,447 lines is a global minimum**. Further reductions would need new behavioral equivalence or stronger replacement evidence for the listed remaining obligations. The 50% objective is therefore explicitly unresolved rather than manufactured through deletion, compressed formatting, moved code or weakened acceptance.
 
 ## Commands and resumable integration checkpoint
 

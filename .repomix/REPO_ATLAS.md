@@ -70,55 +70,55 @@
 | `src/warden/audit.py` | 50 | Append-only audit log: one line per warden invocation with its policy decision. | `warden.policy` |
 | `src/warden/behaviour_gate.py` | 116 | Admission gate: a rules candidate must show it trades before it may spend the one-shot scr | - |
 | `src/warden/candidate_admission.py` | 82 | Frozen selectable-candidate identity; no outcome computation or policy input. | `warden.codeid`, `warden.contracts` |
-| `src/warden/cli.py` | 1703 | Command-line interface for the Warden quantitative governance harness. | `warden`, `warden.audit`, `warden.compile`, `warden.contract_source`, `warden.contracts`, `warden.exposure` (+26) |
+| `src/warden/cli.py` | 1725 | Command-line interface for the Warden quantitative governance harness. | `warden`, `warden.audit`, `warden.compile`, `warden.contract_source`, `warden.contracts`, `warden.exposure` (+26) |
 | `src/warden/codeid.py` | 142 | Digest of a strategy's full executable code closure. | - |
-| `src/warden/compile.py` | 1286 | Compile a ``compile_required`` :class:`DataRequirement` into a sandbox artifact (#117). | `warden.contracts`, `warden.resolve`, `warden_evidence.dataset_builder.build`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.spec` (+1) |
+| `src/warden/compile.py` | 1610 | Compile a ``compile_required`` :class:`DataRequirement` into a sandbox artifact (#117). | `warden.contracts`, `warden.resolve`, `warden_evidence.dataset_builder.build`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.spec` (+1) |
 | `src/warden/contract_source.py` | 540 | One authority for *where* a contract document lives: active tree or read-only archive. | `warden.contracts`, `warden.lifecycle` |
-| `src/warden/contracts.py` | 689 | Frozen governance records. | - |
+| `src/warden/contracts.py` | 692 | Frozen governance records. | - |
 | `src/warden/control_requests.py` | 111 | Minimal canonical request-to-domain-receipt mapping (schema 9). | `warden.contracts` |
-| `src/warden/diagnostics.py` | 203 | Non-gating research diagnostics: native TradeAnalysis metrics and timing skill. | `warden.gates` |
-| `src/warden/engine_sim.py` | 1206 | Canonical ml4t.backtest.Engine simulation, artifact export, and ml4t.diagnostic integratio | `warden.contracts`, `warden.diagnostics`, `warden.gates`, `warden_evidence.selection_alignment` |
+| `src/warden/diagnostics.py` | 204 | Non-gating research diagnostics: native TradeAnalysis metrics and timing skill. | `warden.gates` |
+| `src/warden/engine_sim.py` | 1208 | Canonical ml4t.backtest.Engine simulation, artifact export, and ml4t.diagnostic integratio | `warden.contracts`, `warden.diagnostics`, `warden.gates`, `warden_evidence.selection_alignment` |
 | `src/warden/evaluation.py` | 791 | One execution kernel for every active strategy protocol. | `warden`, `warden.contracts`, `warden.engine_sim`, `warden.legacy_replay`, `warden.protocols` |
 | `src/warden/exposure.py` | 926 | RG-08: principal-owned holdout scope and one-shot frozen qualification batches. | `warden`, `warden.codeid`, `warden.contracts`, `warden.gates_v2`, `warden.provenance`, `warden.research_intent` (+2) |
 | `src/warden/gates.py` | 1077 | Family-specific Stage 1 falsification gates, Stage 0 screen, and audit helpers (v2). | `warden.contracts`, `warden.gates_v2`, `warden.registry` |
-| `src/warden/gates_v2.py` | 1509 | v2 cadence- and sparsity-invariant statistical gates on UTC-daily net returns. | `warden.contracts`, `warden_evidence.selection_alignment` |
+| `src/warden/gates_v2.py` | 1511 | v2 cadence- and sparsity-invariant statistical gates on UTC-daily net returns. | `warden.contracts`, `warden_evidence.selection_alignment` |
 | `src/warden/incremental.py` | 325 | RG-06: frozen comparative policy and fixed, governed benchmark evidence. | `warden.candidate_admission`, `warden.contracts`, `warden.engine_sim`, `warden.evaluation`, `warden.leakage`, `warden.params_model` (+6) |
 | `src/warden/job_state.py` | 17 | Canonical additive operational job tables; scientific state remains in domain receipts. | - |
 | `src/warden/lake_root.py` | 34 | Locate the external canonical ML4T Hive store, not a Warden dataset copy. | `warden_evidence.dataset_builder.containment` |
-| `src/warden/leakage.py` | 664 | Prefix-invariance leakage prover, fold isolation, and feature cache. | `warden.contracts`, `warden.evaluation`, `warden.protocols`, `warden_evidence.feature_cache` |
+| `src/warden/leakage.py` | 675 | Prefix-invariance leakage prover, fold isolation, and feature cache. | `warden.contracts`, `warden.evaluation`, `warden.protocols`, `warden_evidence.feature_cache` |
 | `src/warden/lease.py` | 60 | Process-wide, fail-closed advisory lease for Warden registry mutations. | - |
 | `src/warden/legacy_replay.py` | 143 | Frozen read-only replay for legacy ``generate_positions`` strategies. | `warden.contracts` |
 | `src/warden/lifecycle.py` | 357 | External, read-only contract-lifecycle registry (issue #106). | `warden.contract_source` |
-| `src/warden/market_data.py` | 673 | The single market-data read path for every evaluator stage (issue #95). | `warden.contracts`, `warden.exposure`, `warden.provenance` |
+| `src/warden/market_data.py` | 685 | The single market-data read path for every evaluator stage (issue #95). | `warden.contracts`, `warden.exposure`, `warden.provenance` |
 | `src/warden/novelty.py` | 259 | RG-07: prospective, human-attested novelty over the existing outcome memory. | `warden.contracts`, `warden_ops.research_outcome_memory` |
 | `src/warden/params_model.py` | 441 | Typed strategy parameters and numeric-neighbor accounting. | - |
 | `src/warden/policy.py` | 53 | Policy control plane for warden subcommands (the agent-facing tool surface). | - |
 | `src/warden/promote.py` | 1273 | Human-only promotion of a compiled sandbox artifact into the production contract set (#118 | `warden.compile`, `warden.contract_source`, `warden.contracts`, `warden.lifecycle`, `warden_evidence.dataset_builder.merkle`, `warden_ops.venue_policy` |
 | `src/warden/protocols.py` | 1160 | Inverted causal strategy protocols: CausalModelStrategy and CausalRulesStrategy. | `warden.contracts`, `warden.evaluation`, `warden.gates`, `warden.leakage`, `warden.strategy_loader` |
 | `src/warden/provenance.py` | 301 | Independent dataset provenance resolution. | `warden.contract_source`, `warden.contracts`, `warden_evidence.data_admission` |
-| `src/warden/qualify.py` | 899 | Human-only holdout qualification gate and one-shot lineage unsealing. | `warden`, `warden.codeid`, `warden.contract_source`, `warden.contracts`, `warden.engine_sim`, `warden.evaluation` (+10) |
+| `src/warden/qualify.py` | 913 | Human-only holdout qualification gate and one-shot lineage unsealing. | `warden`, `warden.codeid`, `warden.contract_source`, `warden.contracts`, `warden.engine_sim`, `warden.evaluation` (+10) |
 | `src/warden/rebalancer.py` | 110 | Target-weight rebalancing for Warden rules strategies. | `warden.contracts`, `warden.engine_sim` |
-| `src/warden/registry.py` | 2677 | Durable trial ledger and reference effective-rank DSR; no harness dependencies. | `warden`, `warden.candidate_admission`, `warden.codeid`, `warden.contracts`, `warden.gates_v2`, `warden.selection_accounting` (+3) |
+| `src/warden/registry.py` | 2678 | Durable trial ledger and reference effective-rank DSR; no harness dependencies. | `warden`, `warden.candidate_admission`, `warden.codeid`, `warden.contracts`, `warden.gates_v2`, `warden.selection_accounting` (+3) |
 | `src/warden/research_intent.py` | 553 | RG-05: immutable research plans and principal-attested independent review. | `warden.candidate_admission`, `warden.codeid`, `warden.contracts`, `warden.incremental`, `warden.novelty`, `warden.provenance` (+5) |
-| `src/warden/resolve.py` | 1188 | Resolve a declarative :class:`DataRequirement` before any strategy code runs (#116). | `warden.contract_source`, `warden.contracts`, `warden.lake_root`, `warden.provenance`, `warden_evidence.dataset_builder.containment`, `warden_ops.venue_policy` |
+| `src/warden/resolve.py` | 1332 | Resolve a declarative :class:`DataRequirement` before any strategy code runs (#116). | `warden.contract_source`, `warden.contracts`, `warden.lake_root`, `warden.provenance`, `warden_evidence.dataset_builder.containment`, `warden_ops.venue_policy` |
 | `src/warden/robustness.py` | 293 | Evaluator-owned fixed robustness plan and append-only evidence helpers. | `warden.contracts`, `warden.incremental`, `warden.params_model`, `warden.protocols`, `warden_evidence.selection_alignment` |
-| `src/warden/runner.py` | 2849 | Canonical research operations, native evaluation, and idempotent progression. | `warden`, `warden.behaviour_gate`, `warden.candidate_admission`, `warden.codeid`, `warden.contract_source`, `warden.contracts` (+25) |
+| `src/warden/runner.py` | 2860 | Canonical research operations, native evaluation, and idempotent progression. | `warden`, `warden.behaviour_gate`, `warden.candidate_admission`, `warden.codeid`, `warden.contract_source`, `warden.contracts` (+25) |
 | `src/warden/sandbox_seal.py` | 203 | Bind a compiled sandbox contract to the artifact identity it was compiled with (#117). | `warden.compile`, `warden.contract_source`, `warden.contracts`, `warden_ops.venue_policy` |
 | `src/warden/schemas.py` | 91 | Frozen typed schema for agent-owned experiment specifications. | - |
-| `src/warden/search_debt.py` | 515 | Schema v11 search-debt ledger: monotonic K_eff, Tier-1 sweeps, and correlated lineages. | `warden.contracts`, `warden_evidence.selection_alignment` |
+| `src/warden/search_debt.py` | 516 | Schema v11 search-debt ledger: monotonic K_eff, Tier-1 sweeps, and correlated lineages. | `warden.contracts`, `warden_evidence.selection_alignment` |
 | `src/warden/selection_accounting.py` | 131 | Project raw operations and selectable search debt from one ledger snapshot. | `warden.contracts` |
-| `src/warden/signal_strategy.py` | 213 | Declarative Signal -> Allocation base classes on top of ml4t.backtest DataFeed. | `warden.contracts` |
+| `src/warden/signal_strategy.py` | 218 | Declarative Signal -> Allocation base classes on top of ml4t.backtest DataFeed. | `warden.contracts` |
 | `src/warden/snapshot.py` | 302 | Read-only MarketSnapshot facade for contract and exploratory dataset discovery. | `warden.contract_source`, `warden.contracts`, `warden.lifecycle`, `warden_ops.venue_policy` |
 | `src/warden/strategy_loader.py` | 21 | Lean strategy loader used by the isolated child process: stdlib only, no harness imports. | - |
 | `src/warden/synthetic.py` | 41 | Synthetic benchmark only: market equations ported from run_vertical_slice.py. | - |
 | `src/warden/terminal.py` | 182 | Append-only terminal hypothesis disposition in the canonical registry. | `warden.contracts`, `warden.registry` |
 | `src/warden_ops/__init__.py` | 1 | Administrative projections and adapters; not Warden evaluator authority. | - |
-| `src/warden_ops/appliance.py` | 803 | Trusted-owner maintenance lifecycle; scientific authority stays with Warden. | `warden.cli`, `warden.lease`, `warden.policy`, `warden.registry`, `warden_ops.control`, `warden_ops.control_contracts` (+7) |
-| `src/warden_ops/checkpoint.py` | 218 | Read-only checkpoint generation and typed, no-shell replay for Warden operators. | `warden.audit`, `warden.cli`, `warden.runner`, `warden_ops.control`, `warden_ops.readonly` |
-| `src/warden_ops/control.py` | 207 | One application interface for CLI/MCP, with lazy scientific execution. | `warden.lease`, `warden.registry`, `warden_ops`, `warden_ops.appliance`, `warden_ops.control_actions`, `warden_ops.control_contracts` (+4) |
+| `src/warden_ops/appliance.py` | 806 | Trusted-owner maintenance lifecycle; scientific authority stays with Warden. | `warden.cli`, `warden.lease`, `warden.policy`, `warden.registry`, `warden_ops.control`, `warden_ops.control_contracts` (+7) |
+| `src/warden_ops/checkpoint.py` | 230 | Read-only checkpoint generation and typed, no-shell replay for Warden operators. | `warden.audit`, `warden.cli`, `warden_ops.control`, `warden_ops.readonly` |
+| `src/warden_ops/control.py` | 281 | One application interface for CLI/MCP, with lazy scientific execution. | `warden.lease`, `warden.registry`, `warden_ops`, `warden_ops.appliance`, `warden_ops.control_actions`, `warden_ops.control_contracts` (+4) |
 | `src/warden_ops/control_actions.py` | 150 | Prepared scientific actions, executed exclusively through existing Warden rules. | `warden.codeid`, `warden.lease`, `warden.registry`, `warden.runner`, `warden.schemas`, `warden_ops.control` (+3) |
-| `src/warden_ops/control_contracts.py` | 210 | Versioned public control vocabulary; no evaluator imports or effects. | - |
-| `src/warden_ops/environment.py` | 114 | Content identity of a release's installed Python environment. | `warden_ops.control_contracts`, `warden_ops.ledger_maintenance` |
+| `src/warden_ops/control_contracts.py` | 213 | Versioned public control vocabulary; no evaluator imports or effects. | - |
+| `src/warden_ops/environment.py` | 118 | Content identity of a release's installed Python environment. | `warden_ops.control_contracts`, `warden_ops.ledger_maintenance` |
 | `src/warden_ops/findings.py` | 142 | Deterministic derived findings; existing RG-07 remains the full admission gate. | `warden_ops.control_contracts`, `warden_ops.readonly`, `warden_ops.research_outcome_memory` |
 | `src/warden_ops/integrity.py` | 426 | Warden integrity manifest, protected administrative modules, and approval checks. | `warden.codeid` |
 | `src/warden_ops/job_ownership.py` | 118 | Linux ownership evidence for recoverable trusted job supervisors. | `warden.lease` |
@@ -127,28 +127,28 @@
 | `src/warden_ops/jobs.py` | 238 | Durable bounded objectives over the canonical registry; no scientific retry. | `warden_ops.control_contracts`, `warden_ops.job_ownership` |
 | `src/warden_ops/ledger_maintenance.py` | 145 | WAL-consistent snapshots and additive preservation, without market-data access. | `warden.registry` |
 | `src/warden_ops/process_limits.py` | 182 | One Linux supervisor: bounded children, actual exit, and per-child wait4 cost. | `warden_ops.job_ownership` |
-| `src/warden_ops/readonly.py` | 419 | Read-only registry view: status must never acquire a SQLite writer lock. | `warden.registry`, `warden_ops.control_contracts` |
+| `src/warden_ops/readonly.py` | 518 | Read-only registry view: status must never acquire a SQLite writer lock. | `warden.registry`, `warden_ops.control_contracts` |
 | `src/warden_ops/release.py` | 285 | Unsigned, reproducible source candidates; never release authorization. | `warden_ops.control_contracts` |
 | `src/warden_ops/research_outcome_memory.py` | 310 | Read-only Warden research memory and duplicate-screen preflight. | `warden_ops.readonly` |
 | `src/warden_ops/runtime_boundary.py` | 92 | Accidental operational-ledger access guard for supported mutation entrypoints. | `warden.lease`, `warden.registry`, `warden_ops.appliance`, `warden_ops.integrity` |
 | `src/warden_ops/sandbox_worker.py` | 60 | Stateless Linux worker: readonly staged input, isolated network/PIDs, scoped output. | `warden_ops.control_contracts`, `warden_ops.process_limits` |
 | `src/warden_ops/venue_policy.py` | 254 | Read-only, owner-approved research standards for new contracts. | `warden_ops.integrity` |
-| `src/warden_ops/verification.py` | 213 | Fixed release test inventory, environment preflight and isolated performance witness. | `warden_ops.integrity` |
+| `src/warden_ops/verification.py` | 254 | Fixed release test inventory, environment preflight and isolated performance witness. | `warden_ops.integrity` |
 | `src/warden_evidence/__init__.py` | 1 | Warden-owned immutable research evidence and validated feature artifacts. | - |
 | `src/warden_evidence/benchmark_comparison.py` | 242 | Paired diagnostics on already-produced return tapes, not an admission or evaluation path. | `warden_evidence.return_artifacts`, `warden_evidence.selection_alignment` |
 | `src/warden_evidence/data_admission.py` | 71 | Read-only recovered-data admission: staged bytes are not market authority. | `warden.contracts` |
 | `src/warden_evidence/dataset_builder/__init__.py` | 179 | Spec-driven, write-once dataset builder with a mandatory ML4T quality gate (#103). | `warden_evidence.dataset_builder.adapters`, `warden_evidence.dataset_builder.build`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.crypto_perp`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.publish` (+3) |
-| `src/warden_evidence/dataset_builder/adapters.py` | 786 | Pluggable raw-source adapters. | `warden.lake_root`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.spec` |
-| `src/warden_evidence/dataset_builder/build.py` | 250 | ``warden data build`` handler: spec -> raw bundle -> gate -> write-once publish. | `warden_evidence.dataset_builder.adapters`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.publish`, `warden_evidence.dataset_builder.quality`, `warden_evidence.dataset_builder.spec` |
+| `src/warden_evidence/dataset_builder/adapters.py` | 790 | Pluggable raw-source adapters. | `warden.lake_root`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.spec` |
+| `src/warden_evidence/dataset_builder/build.py` | 253 | ``warden data build`` handler: spec -> raw bundle -> gate -> write-once publish. | `warden_evidence.dataset_builder.adapters`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.publish`, `warden_evidence.dataset_builder.quality`, `warden_evidence.dataset_builder.spec` |
 | `src/warden_evidence/dataset_builder/containment.py` | 188 | Containment before I/O: a blocked path is refused before any filesystem call. | `warden_ops.appliance`, `warden_ops.runtime_boundary` |
-| `src/warden_evidence/dataset_builder/crypto_perp.py` | 940 | ``binance_um_perp`` raw-lake adapter: point-in-time perpetual builds (#104). | `warden_evidence.dataset_builder.adapters`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.spec` |
+| `src/warden_evidence/dataset_builder/crypto_perp.py` | 1097 | ``binance_um_perp`` raw-lake adapter: point-in-time perpetual builds (#104). | `warden_evidence.dataset_builder.adapters`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.merkle`, `warden_evidence.dataset_builder.spec` |
 | `src/warden_evidence/dataset_builder/merkle.py` | 83 | Raw-input Merkle commitment. | - |
 | `src/warden_evidence/dataset_builder/publish.py` | 360 | Deterministic, write-once publication of a built dataset and its v2 manifest. | `warden_evidence.dataset_builder.spec` |
-| `src/warden_evidence/dataset_builder/quality.py` | 765 | The mandatory quality gate: one pass from raw rows to an auditable panel. | `warden_evidence.dataset_builder.spec` |
+| `src/warden_evidence/dataset_builder/quality.py` | 794 | The mandatory quality gate: one pass from raw rows to an auditable panel. | `warden_evidence.dataset_builder.spec` |
 | `src/warden_evidence/dataset_builder/seal.py` | 341 | ``warden data seal-holdout``: the human-only transition from a build to a sealed window. | `warden_evidence.dataset_builder.adapters`, `warden_evidence.dataset_builder.containment`, `warden_evidence.dataset_builder.publish`, `warden_evidence.dataset_builder.quality`, `warden_evidence.dataset_builder.spec` |
-| `src/warden_evidence/dataset_builder/spec.py` | 828 | Strict declarative dataset specification for the spec-driven data builder (issue #103). | `warden_evidence.dataset_builder.containment` |
+| `src/warden_evidence/dataset_builder/spec.py` | 840 | Strict declarative dataset specification for the spec-driven data builder (issue #103). | `warden_evidence.dataset_builder.containment` |
 | `src/warden_evidence/exploratory_fence.py` | 388 | Exploratory-storage fence (issue #106). | `warden.contracts` |
-| `src/warden_evidence/feature_cache.py` | 213 | Causal feature-cache evidence: artifact presence never grants verification. | `warden.codeid`, `warden.contracts`, `warden.leakage`, `warden.registry` |
+| `src/warden_evidence/feature_cache.py` | 214 | Causal feature-cache evidence: artifact presence never grants verification. | `warden.codeid`, `warden.contracts`, `warden.leakage`, `warden.registry` |
 | `src/warden_evidence/market_validation.py` | 384 | Shared market data validation, multi-exchange session assignment, and atomic contract/mani | `warden.contracts` |
 | `src/warden_evidence/return_artifacts.py` | 158 | Reader for Warden-written return artifacts — never market data. | - |
-| `src/warden_evidence/selection_alignment.py` | 610 | UTC timestamp alignment for Warden's selection evidence. | - |
+| `src/warden_evidence/selection_alignment.py` | 613 | UTC timestamp alignment for Warden's selection evidence. | - |

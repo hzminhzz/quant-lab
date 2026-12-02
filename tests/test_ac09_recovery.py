@@ -35,16 +35,18 @@ def test_os_kill_after_reservation_keeps_debt_and_never_replays(tiny_repo):
     assert enqueued["value"]["state"] == "QUEUED"
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run_job, f.repo, f.registry.db_path, "kill-real")
-        deadline = time.monotonic() + 15
-        while True:
-            record = f.registry.control_request("kill-real")
-            if record and record["operation_id"]:
-                break
-            assert not future.done(), future.result() if future.done() else "worker ended before admission"
-            assert time.monotonic() < deadline, "no canonical admission before deadline"
-            time.sleep(.025)
-        assert record["kind"] == "screen" and record["state"] != "FINALIZED"
-        control.handle({"schema_version": 1, "operation": "cancel-job", "job_id": "kill-real"})
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                record = f.registry.control_request("kill-real")
+                if record and record["operation_id"]:
+                    break
+                assert not future.done(), future.result() if future.done() else "worker ended before admission"
+                assert time.monotonic() < deadline, "no canonical admission before deadline"
+                time.sleep(.025)
+            assert record["kind"] == "screen" and record["state"] != "FINALIZED"
+        finally:
+            control.handle({"schema_version": 1, "operation": "cancel-job", "job_id": "kill-real"})
         stopped = future.result(timeout=15)
     assert stopped["state"] == "STOPPED_REVIEW"
     supervisor = stopped["details"]["receipt"]["supervisor"]

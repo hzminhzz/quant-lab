@@ -24,22 +24,22 @@ lake write.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
-from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import polars as pl
 import pytest
 import yaml
-from committed_lake_fixture import commit_fixture
+from sandbox_fixture import (
+    FENCE, POLICY_REL, MANIFEST_FILE,
+    compile_artifact as _compile,
+    file_tree as _tree, last_json as _last_json,
+    make_workspace, sign_repo, write_policy,
+    make_lake,
+)
 
-from warden.compile import compile_data_requirement
 
-START = datetime(2021, 1, 1, tzinfo=UTC)
-FENCE = datetime(2021, 1, 4, tzinfo=UTC)
-POLICY_REL = "contracts/policy/venue_policy.yaml"
-MANIFEST_FILE = ".warden_manifest.sha256"
 FIXTURE_KEY = "fixture-only-lane-k"
 TOKEN = "YES_PROMOTE"
 
@@ -68,171 +68,25 @@ asset_classes:
 # ---------------------------------------------------------------------------
 
 
-def _rows(total_minutes: int, base_cents: int = 10_000) -> list[dict]:
-    closes = [base_cents]
-    for index in range(1, total_minutes):
-        step = ((index * 1103515245 + 12345) >> 8) % 15 - 7
-        closes.append(closes[-1] + (step if step else (1 if index % 2 else -1)))
-    rows = []
-    for index, close in enumerate(closes):
-        previous = closes[index - 1] if index else close
-        rows.append(
-            {
-                "open": previous / 100.0,
-                "high": (max(previous, close) + 1) / 100.0,
-                "low": (min(previous, close) - 1) / 100.0,
-                "close": close / 100.0,
-                "volume": float(1 + index % 3),
-            }
-        )
-    return rows
-
-
-def _minute_frame(
-    symbol: str, first: datetime, minutes: int, *, first_index: int = 0, base_cents: int = 10_000
-) -> pl.DataFrame:
-    rows = _rows(first_index + minutes, base_cents)[first_index: first_index + minutes]
-    return pl.DataFrame(
-        [{"timestamp": first + timedelta(minutes=index), "asset": symbol, **row}
-         for index, row in enumerate(rows)]
-    )
-
-
 def _lake(
-    root: Path,
-    *,
-    symbols: tuple[str, ...] = ("EURUSD",),
-    days: tuple[str, ...] = ("01", "02", "03"),
-    per_day: int = 60 * 24,
+    root: Path, *, symbols: tuple[str, ...] = ("EURUSD",),
+    days: tuple[str, ...] = ("01", "02", "03"), per_day: int = 60 * 24,
 ) -> Path:
-    """A synthetic minute lake: ``<key>/year=/month=/day=/part-0.parquet`` plus metadata."""
-    (root / ".catalog").mkdir(parents=True, exist_ok=True)
-    (root / ".metadata").mkdir(parents=True, exist_ok=True)
-    entries = []
-    for symbol in symbols:
-        key = f"forex_minute_{symbol}"
-        entry_partitions: list[str] = []
-        cursor = START
-        for offset, day in enumerate(days):
-            relative = f"year=2021/month=01/day={day}"
-            path = root / key / relative / "part-0.parquet"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _minute_frame(symbol, cursor, per_day, first_index=offset * per_day).write_parquet(path)
-            entry_partitions.append(f"{key}/{relative}")
-            cursor += timedelta(days=1)
-        entries.append(
-            {
-                "dataset_key": key,
-                "asset_class": "fx",
-                "sub_family": "g10_fx",
-                "frequency": "minute",
-                "entry_identity": hashlib.sha256(f"{key}:entry".encode()).hexdigest(),
-                "consumer_identity": hashlib.sha256(f"{key}:consumer".encode()).hexdigest(),
-                "acceptance": {
-                    "present": True,
-                    "relative_path": f".acceptance/{key}/dataset.json",
-                    "sha256": hashlib.sha256(f"{key}:acceptance".encode()).hexdigest(),
-                },
-            }
-        )
-        (root / ".metadata" / f"{key}.json").write_text(
-            json.dumps(
-                {
-                    "dataset_key": key,
-                    "first_timestamp": START.isoformat(),
-                    "last_timestamp": (cursor - timedelta(minutes=1)).isoformat(),
-                    "partitions": entry_partitions,
-                }
-            ),
-            encoding="utf-8",
-        )
-    (root / ".catalog" / "research-dataset-catalog.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 2,
-                "catalog_identity": "lane-k-fixture-catalog",
-                "consumer_contract": "fixture",
-                "policy_identity": "fixture",
-                "resolutions": [],
-                "entries": entries,
-            },
-            indent=1,
-        ),
-        encoding="utf-8",
-    )
-    commit_fixture(root)
-    return root
+    return make_lake(root, symbols=symbols, days=days, per_day=per_day,
+                     catalog_identity="lane-k-fixture-catalog")
 
 
-def _sign_repo(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fixture-owned integrity: hash the protected set, sign it with a fixture key."""
-    from warden_ops.integrity import generate_manifest
-
-    monkeypatch.setenv("WARDEN_HUMAN_SIGNING_KEY", FIXTURE_KEY)
-    content = generate_manifest(repo)
-    digest = hmac.new(FIXTURE_KEY.encode(), content.encode(), hashlib.sha256).hexdigest()
-    (repo / f"{MANIFEST_FILE}.sig").write_text(digest + "\n", encoding="ascii")
+_sign_repo = partial(sign_repo, fixture_key=FIXTURE_KEY)
 
 
 def _policy(repo: Path, monkeypatch: pytest.MonkeyPatch, document: str = POLICY) -> Path:
-    policy = repo / POLICY_REL
-    policy.parent.mkdir(parents=True, exist_ok=True)
-    policy.write_text(document, encoding="utf-8")
-    _sign_repo(repo, monkeypatch)
-    return policy
-
-
-def _requirement(**overrides) -> dict:
-    document = {
-        "asset_class": "fx",
-        "frequency": "1h",
-        "symbols": ["EURUSD"],
-        "min_start": START.isoformat(),
-        "price_basis": "ohlcv",
-        "execution_mode": "NEXT_BAR",
-    }
-    document.update(overrides)
-    return document
-
-
-def _compile(repo: Path, lake: Path, requirement: dict | None = None):
-    from warden.market_data import read_parquet_bytes
-
-    return compile_data_requirement(
-        requirement or _requirement(),
-        repo_root=repo,
-        lake_root=lake,
-        parquet_reader=read_parquet_bytes,
-    )
-
-
-def _tree(root: Path) -> dict[str, bytes]:
-    """Every file in the fixture repo except the CLI's own audit trail of the attempt."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and not path.relative_to(root).as_posix().startswith(".workspace/audit/")
-    }
-
-
-def _last_json(capsys) -> dict:
-    """The one JSON envelope a ``--json`` run prints (sentinels and prose are not JSON)."""
-    out = capsys.readouterr().out
-    start = out.find("{")
-    if start < 0:
-        raise AssertionError(f"no JSON envelope in output: {out!r}")
-    payload, _end = json.JSONDecoder().raw_decode(out[start:])
-    return payload
+    return write_policy(repo, monkeypatch, document, fixture_key=FIXTURE_KEY)
 
 
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A scratch repo (signed policy) plus a fenced synthetic minute lake."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    lake = _lake(tmp_path / "lake")
-    _policy(repo, monkeypatch)
-    return repo, lake
+    return make_workspace(tmp_path, monkeypatch, policy=POLICY, fixture_key=FIXTURE_KEY,
+                          symbols=("EURUSD",), catalog_identity="lane-k-fixture-catalog")
 
 
 @pytest.fixture

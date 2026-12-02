@@ -1,0 +1,1338 @@
+{
+  "baseline_revision": "eedde7d2a5225f162d9641f159a65f3babaf8597",
+  "status": "Implementation and focused evidence complete; exact native receipt and integration evidence are attached to the resulting PR.",
+  "metric_definition": "Nonblank physical lines excluding comment-only lines; includes docstrings, embedded programs, fixture data, all tracked tests and three positively identified outside helpers. No moved-source credit.",
+  "candidate_metrics": {
+    "exact_body_clones": [],
+    "files": [
+      {
+        "lines": 0,
+        "path": "tests/acceptance/.gitkeep",
+        "sloc": 0
+      },
+      {
+        "lines": 90,
+        "path": "tests/committed_lake_fixture.py",
+        "sloc": 81
+      },
+      {
+        "lines": 352,
+        "path": "tests/conftest.py",
+        "sloc": 292
+      },
+      {
+        "lines": 54,
+        "path": "tests/fixtures/p2_t17/spec_tracer.yaml",
+        "sloc": 52
+      },
+      {
+        "lines": 67,
+        "path": "tests/fixtures/p2_t18/spec_crypto_perp.yaml",
+        "sloc": 61
+      },
+      {
+        "lines": 726,
+        "path": "tests/fixtures/research_lifecycle_d1e9325.json",
+        "sloc": 726
+      },
+      {
+        "lines": 192,
+        "path": "tests/fixtures/untracked_review/ts_liquidation_reversal_1h.py",
+        "sloc": 166
+      },
+      {
+        "lines": 213,
+        "path": "tests/sandbox_fixture.py",
+        "sloc": 185
+      },
+      {
+        "lines": 42,
+        "path": "tests/test_ac01_control_contracts.py",
+        "sloc": 36
+      },
+      {
+        "lines": 100,
+        "path": "tests/test_ac02_situation.py",
+        "sloc": 89
+      },
+      {
+        "lines": 127,
+        "path": "tests/test_ac03_actions.py",
+        "sloc": 105
+      },
+      {
+        "lines": 73,
+        "path": "tests/test_ac04_release_build.py",
+        "sloc": 61
+      },
+      {
+        "lines": 152,
+        "path": "tests/test_ac07_jobs.py",
+        "sloc": 131
+      },
+      {
+        "lines": 74,
+        "path": "tests/test_ac08_findings.py",
+        "sloc": 65
+      },
+      {
+        "lines": 98,
+        "path": "tests/test_ac09_interfaces.py",
+        "sloc": 86
+      },
+      {
+        "lines": 56,
+        "path": "tests/test_ac09_migration.py",
+        "sloc": 50
+      },
+      {
+        "lines": 60,
+        "path": "tests/test_ac09_recovery.py",
+        "sloc": 55
+      },
+      {
+        "lines": 70,
+        "path": "tests/test_ac09_supervisor.py",
+        "sloc": 61
+      },
+      {
+        "lines": 227,
+        "path": "tests/test_ac_review_boundaries.py",
+        "sloc": 201
+      },
+      {
+        "lines": 412,
+        "path": "tests/test_agent_compatibility.py",
+        "sloc": 295
+      },
+      {
+        "lines": 68,
+        "path": "tests/test_am01_runtime_boundary.py",
+        "sloc": 58
+      },
+      {
+        "lines": 80,
+        "path": "tests/test_am02_verification_preflight.py",
+        "sloc": 66
+      },
+      {
+        "lines": 610,
+        "path": "tests/test_appliance_lifecycle.py",
+        "sloc": 531
+      },
+      {
+        "lines": 65,
+        "path": "tests/test_appliance_manifest.py",
+        "sloc": 53
+      },
+      {
+        "lines": 252,
+        "path": "tests/test_autonomous_loop.py",
+        "sloc": 218
+      },
+      {
+        "lines": 169,
+        "path": "tests/test_behaviour_gate.py",
+        "sloc": 133
+      },
+      {
+        "lines": 89,
+        "path": "tests/test_behaviour_receipt_gate.py",
+        "sloc": 66
+      },
+      {
+        "lines": 147,
+        "path": "tests/test_bootstrap.py",
+        "sloc": 123
+      },
+      {
+        "lines": 313,
+        "path": "tests/test_cash_rebalancer.py",
+        "sloc": 263
+      },
+      {
+        "lines": 71,
+        "path": "tests/test_checkpoint_recovery.py",
+        "sloc": 53
+      },
+      {
+        "lines": 706,
+        "path": "tests/test_compute_runner.py",
+        "sloc": 603
+      },
+      {
+        "lines": 62,
+        "path": "tests/test_contracts.py",
+        "sloc": 52
+      },
+      {
+        "lines": 55,
+        "path": "tests/test_data_admission.py",
+        "sloc": 44
+      },
+      {
+        "lines": 66,
+        "path": "tests/test_dataset_manifest_resolution.py",
+        "sloc": 42
+      },
+      {
+        "lines": 77,
+        "path": "tests/test_direct_evaluator_boundary.py",
+        "sloc": 61
+      },
+      {
+        "lines": 57,
+        "path": "tests/test_exact_funding_cashflows.py",
+        "sloc": 47
+      },
+      {
+        "lines": 48,
+        "path": "tests/test_execution_math_ledger.py",
+        "sloc": 41
+      },
+      {
+        "lines": 216,
+        "path": "tests/test_experiment_spec_schema.py",
+        "sloc": 172
+      },
+      {
+        "lines": 138,
+        "path": "tests/test_feature_cache_proofs.py",
+        "sloc": 113
+      },
+      {
+        "lines": 168,
+        "path": "tests/test_gates_and_runner.py",
+        "sloc": 126
+      },
+      {
+        "lines": 639,
+        "path": "tests/test_gates_v2_integration.py",
+        "sloc": 583
+      },
+      {
+        "lines": 644,
+        "path": "tests/test_gates_v2_math.py",
+        "sloc": 500
+      },
+      {
+        "lines": 866,
+        "path": "tests/test_gates_v2_pr3_registry_and_redteam.py",
+        "sloc": 767
+      },
+      {
+        "lines": 65,
+        "path": "tests/test_holdout_claims.py",
+        "sloc": 53
+      },
+      {
+        "lines": 131,
+        "path": "tests/test_holdout_execution_parity.py",
+        "sloc": 111
+      },
+      {
+        "lines": 240,
+        "path": "tests/test_holdout_fence.py",
+        "sloc": 180
+      },
+      {
+        "lines": 116,
+        "path": "tests/test_hourly_queue_reconciliation.py",
+        "sloc": 106
+      },
+      {
+        "lines": 90,
+        "path": "tests/test_issue4_diagnostics.py",
+        "sloc": 71
+      },
+      {
+        "lines": 429,
+        "path": "tests/test_issue4_leakage_adversarial.py",
+        "sloc": 329
+      },
+      {
+        "lines": 28,
+        "path": "tests/test_legacy_instrument_semantics.py",
+        "sloc": 25
+      },
+      {
+        "lines": 66,
+        "path": "tests/test_liquidation_episode_fixture.py",
+        "sloc": 51
+      },
+      {
+        "lines": 280,
+        "path": "tests/test_market_snapshot.py",
+        "sloc": 239
+      },
+      {
+        "lines": 290,
+        "path": "tests/test_mcp_warden_adapter.py",
+        "sloc": 245
+      },
+      {
+        "lines": 114,
+        "path": "tests/test_ml4t_catalog_v2_resolution.py",
+        "sloc": 106
+      },
+      {
+        "lines": 181,
+        "path": "tests/test_ml4t_lake_adapter.py",
+        "sloc": 157
+      },
+      {
+        "lines": 731,
+        "path": "tests/test_p2_t09.py",
+        "sloc": 568
+      },
+      {
+        "lines": 790,
+        "path": "tests/test_p2_t10.py",
+        "sloc": 661
+      },
+      {
+        "lines": 840,
+        "path": "tests/test_p2_t11.py",
+        "sloc": 681
+      },
+      {
+        "lines": 830,
+        "path": "tests/test_p2_t17.py",
+        "sloc": 676
+      },
+      {
+        "lines": 1132,
+        "path": "tests/test_p2_t18.py",
+        "sloc": 957
+      },
+      {
+        "lines": 243,
+        "path": "tests/test_policy_and_audit.py",
+        "sloc": 177
+      },
+      {
+        "lines": 962,
+        "path": "tests/test_pr4_portfolio_qualification.py",
+        "sloc": 814
+      },
+      {
+        "lines": 100,
+        "path": "tests/test_registry.py",
+        "sloc": 88
+      },
+      {
+        "lines": 135,
+        "path": "tests/test_registry_parent_stream.py",
+        "sloc": 97
+      },
+      {
+        "lines": 182,
+        "path": "tests/test_research_lifecycle.py",
+        "sloc": 160
+      },
+      {
+        "lines": 256,
+        "path": "tests/test_research_outcome_memory.py",
+        "sloc": 216
+      },
+      {
+        "lines": 191,
+        "path": "tests/test_rg02_benchmark_comparison.py",
+        "sloc": 161
+      },
+      {
+        "lines": 285,
+        "path": "tests/test_rg03_candidate_admission.py",
+        "sloc": 245
+      },
+      {
+        "lines": 209,
+        "path": "tests/test_rg04_outcome_accounting.py",
+        "sloc": 173
+      },
+      {
+        "lines": 474,
+        "path": "tests/test_rg05_research_intent.py",
+        "sloc": 418
+      },
+      {
+        "lines": 180,
+        "path": "tests/test_rg06_incremental.py",
+        "sloc": 155
+      },
+      {
+        "lines": 341,
+        "path": "tests/test_rg07_novelty.py",
+        "sloc": 288
+      },
+      {
+        "lines": 378,
+        "path": "tests/test_rg08_holdout_batch.py",
+        "sloc": 328
+      },
+      {
+        "lines": 90,
+        "path": "tests/test_rg09_integrated_governance.py",
+        "sloc": 78
+      },
+      {
+        "lines": 74,
+        "path": "tests/test_rg_review_regressions.py",
+        "sloc": 61
+      },
+      {
+        "lines": 87,
+        "path": "tests/test_run_bound_causality.py",
+        "sloc": 69
+      },
+      {
+        "lines": 161,
+        "path": "tests/test_signal_strategy.py",
+        "sloc": 137
+      },
+      {
+        "lines": 109,
+        "path": "tests/test_spec109_exit_codes.py",
+        "sloc": 90
+      },
+      {
+        "lines": 708,
+        "path": "tests/test_spec109_f_selection_groups.py",
+        "sloc": 565
+      },
+      {
+        "lines": 1103,
+        "path": "tests/test_spec109_i_resolve_data.py",
+        "sloc": 875
+      },
+      {
+        "lines": 1468,
+        "path": "tests/test_spec109_j_compile_sandbox.py",
+        "sloc": 1164
+      },
+      {
+        "lines": 1186,
+        "path": "tests/test_spec109_k_promote_contract.py",
+        "sloc": 901
+      },
+      {
+        "lines": 95,
+        "path": "tests/test_spec109_packaging.py",
+        "sloc": 77
+      },
+      {
+        "lines": 36,
+        "path": "tests/test_state_machine_registry_backup.py",
+        "sloc": 28
+      },
+      {
+        "lines": 695,
+        "path": "tests/test_ticket02_ast_boundaries.py",
+        "sloc": 568
+      },
+      {
+        "lines": 998,
+        "path": "tests/test_ticket04_statistical_guards.py",
+        "sloc": 862
+      },
+      {
+        "lines": 1044,
+        "path": "tests/test_ticket06_shadow_engine_parity.py",
+        "sloc": 882
+      },
+      {
+        "lines": 1359,
+        "path": "tests/test_ticket07_engine_cutover.py",
+        "sloc": 1173
+      },
+      {
+        "lines": 1019,
+        "path": "tests/test_ticket09_carry_and_meta_gates.py",
+        "sloc": 867
+      },
+      {
+        "lines": 167,
+        "path": "tests/test_ty_contracts.py",
+        "sloc": 144
+      },
+      {
+        "lines": 217,
+        "path": "tests/test_venue_policy.py",
+        "sloc": 177
+      },
+      {
+        "lines": 180,
+        "path": "tests/test_verify_failfast.py",
+        "sloc": 151
+      },
+      {
+        "lines": 565,
+        "path": "tests/test_warden_advance.py",
+        "sloc": 473
+      },
+      {
+        "lines": 336,
+        "path": "tests/test_warden_leakage.py",
+        "sloc": 232
+      },
+      {
+        "lines": 112,
+        "path": "tests/test_warden_mutation_lease.py",
+        "sloc": 95
+      },
+      {
+        "lines": 254,
+        "path": "src/warden_ops/verification.py",
+        "sloc": 218
+      },
+      {
+        "lines": 301,
+        "path": "scripts/pilot_colab_acceptance.py",
+        "sloc": 259
+      },
+      {
+        "lines": 1418,
+        "path": "scripts/shadow_engine_parity.py",
+        "sloc": 1252
+      }
+    ],
+    "total_sloc": 27447
+  },
+  "duplication_definition": "Exact normalized AST function bodies, ignoring leading docstrings, functions >=7 nonblank/non-comment source lines; same tests plus three outside helpers in both revisions. Excess lines=sum(cluster sizes)-largest member size.",
+  "duplication_excess_baseline": 76,
+  "duplication_excess_candidate": 0,
+  "inventory_delta": {
+    "baseline_count": 1037,
+    "candidate_count": 1048,
+    "unchanged": 1036,
+    "removed_nodes": [
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries"
+    ],
+    "added_nodes": [
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[below-retention]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[mixed-sign]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[negative-neighbors]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[negative-over-negative]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[negative-tail]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[nonfinite-neighbor]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[retention-boundary]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[strong-retention]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[untested]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[weak-retention]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[zero-baseline]",
+      "tests/test_ticket04_statistical_guards.py::test_evaluate_neighbor_stability_sign_safe_and_boundaries[zero-tail]"
+    ],
+    "baseline_text_sha256": "9029e79a631dafda72ab88932925bbeb8723e10a7b5553e15505de7d3347b56c",
+    "candidate_sorted_text_sha256": "821edf198d6684756c845ca2a43d5de3ef8afc051239baed2e3d266cd60dc0d7",
+    "candidate_selection_json_sha256": "44487154ce4a915c301e30bfd21c24f076e0f97a3bfd8a3f2848e355f04a22f1",
+    "shadow_test_function_ast_unchanged": 20
+  },
+  "groups": [
+    {
+      "obligation": "Control requests and bounded observations",
+      "disposition": "KEEP",
+      "owner": "warden_ops.control / control_contracts / findings",
+      "baseline_cases": 10,
+      "sources": [
+        "tests/test_ac01_control_contracts.py",
+        "tests/test_ac02_situation.py",
+        "tests/test_ac08_findings.py"
+      ],
+      "reason": "Strict external requests, missing/legacy ledger handling, bounded pagination and provenance have different refusal and no-write obligations.",
+      "id": 1,
+      "candidate_cases": 10,
+      "baseline_test_file_sloc": 190,
+      "candidate_test_file_sloc": 190
+    },
+    {
+      "obligation": "Idempotent admission through every interface",
+      "disposition": "KEEP",
+      "owner": "warden_ops.control / warden.runner",
+      "baseline_cases": 7,
+      "sources": [
+        "tests/test_ac03_actions.py",
+        "tests/test_ac09_interfaces.py"
+      ],
+      "reason": "Lost acknowledgements, races and CLI/MCP routing must preserve one admission and one charge; unit outcomes cannot establish transaction and interface ordering.",
+      "id": 2,
+      "candidate_cases": 7,
+      "baseline_test_file_sloc": 191,
+      "candidate_test_file_sloc": 191
+    },
+    {
+      "obligation": "Job resources and owned process lifecycle",
+      "disposition": "KEEP",
+      "owner": "warden_ops.jobs / supervisor",
+      "baseline_cases": 11,
+      "sources": [
+        "tests/test_ac07_jobs.py",
+        "tests/test_ac09_supervisor.py"
+      ],
+      "reason": "CPU reservations, fencing, orphan processes, cancellation and uncertain effects require real processes and durable state.",
+      "id": 3,
+      "candidate_cases": 11,
+      "baseline_test_file_sloc": 192,
+      "candidate_test_file_sloc": 192
+    },
+    {
+      "obligation": "Unsigned releases and native verification",
+      "disposition": "KEEP",
+      "owner": "warden_ops.release / verification / integrity",
+      "baseline_cases": 28,
+      "sources": [
+        "tests/test_ac04_release_build.py",
+        "tests/test_am02_verification_preflight.py",
+        "tests/test_appliance_manifest.py",
+        "tests/test_ty_contracts.py"
+      ],
+      "reason": "Source and installed dependency bytes, exact selection, checker execution and complete scope are separate acceptance failures; ty does not replace payload validation.",
+      "id": 4,
+      "candidate_cases": 28,
+      "baseline_test_file_sloc": 324,
+      "candidate_test_file_sloc": 324
+    },
+    {
+      "obligation": "Runtime isolation, migration and recovery",
+      "disposition": "REWRITE",
+      "owner": "warden_ops.appliance / environment / ledger_maintenance",
+      "baseline_cases": 45,
+      "sources": [
+        "tests/test_am01_runtime_boundary.py",
+        "tests/test_appliance_lifecycle.py",
+        "tests/test_ac09_recovery.py",
+        "tests/test_ac09_migration.py",
+        "tests/test_ac_review_boundaries.py"
+      ],
+      "reason": "Crash points, mismatched runtime identities, writer quiescence and no-rewind recovery require distinct state transitions and installed-runtime checks. Preserve the 15-second recovery deadline and all assertions; always cancel the fixture worker in finally when an assertion fails.",
+      "id": 5,
+      "candidate_cases": 45,
+      "baseline_test_file_sloc": 893,
+      "candidate_test_file_sloc": 895
+    },
+    {
+      "obligation": "Packaging and cross-repository adapters",
+      "disposition": "KEEP",
+      "owner": "packaging / setup_agent_adapter.sh",
+      "baseline_cases": 23,
+      "sources": [
+        "tests/test_agent_compatibility.py",
+        "tests/test_bootstrap.py",
+        "tests/test_spec109_packaging.py"
+      ],
+      "reason": "Wheel entry points, executable permissions, unmanaged collisions, path traversal and adapter contracts are installation effects, not redundant import checks.",
+      "id": 6,
+      "candidate_cases": 23,
+      "baseline_test_file_sloc": 495,
+      "candidate_test_file_sloc": 495
+    },
+    {
+      "obligation": "Remote compute boundaries",
+      "disposition": "KEEP",
+      "owner": "scripts.compute_runner / warden_ops.control",
+      "baseline_cases": 14,
+      "sources": [
+        "tests/test_compute_runner.py"
+      ],
+      "reason": "Lease/idempotency, tar containment, clock selection, cache closure, remote failures and teardown are separate counterexamples; the synthetic pilot remains a distinct external transport witness.",
+      "id": 7,
+      "candidate_cases": 14,
+      "baseline_test_file_sloc": 603,
+      "candidate_test_file_sloc": 603
+    },
+    {
+      "obligation": "Policy, audit and CLI/MCP refusal semantics",
+      "disposition": "KEEP",
+      "owner": "warden.policy / cli / scripts.mcp_warden",
+      "baseline_cases": 55,
+      "sources": [
+        "tests/test_policy_and_audit.py",
+        "tests/test_mcp_warden_adapter.py",
+        "tests/test_spec109_exit_codes.py",
+        "tests/test_direct_evaluator_boundary.py"
+      ],
+      "reason": "Typed allowlists, reviewed Git boundary, exact exit codes, no dispatch on refusal and audit failures are observable API obligations.",
+      "id": 8,
+      "candidate_cases": 55,
+      "baseline_test_file_sloc": 573,
+      "candidate_test_file_sloc": 573
+    },
+    {
+      "obligation": "Checkpoints, backups and mutation leases",
+      "disposition": "KEEP",
+      "owner": "warden.lease / state_machine / checkpoint",
+      "baseline_cases": 9,
+      "sources": [
+        "tests/test_checkpoint_recovery.py",
+        "tests/test_state_machine_registry_backup.py",
+        "tests/test_warden_mutation_lease.py"
+      ],
+      "reason": "Commit attribution, backup integrity, single writer and read access under contention cannot be replaced by in-memory mocks.",
+      "id": 9,
+      "candidate_cases": 9,
+      "baseline_test_file_sloc": 176,
+      "candidate_test_file_sloc": 176
+    },
+    {
+      "obligation": "Autonomous progression and scheduler routing",
+      "disposition": "KEEP",
+      "owner": "warden.advance / autonomous / hourly wrapper",
+      "baseline_cases": 21,
+      "sources": [
+        "tests/test_warden_advance.py",
+        "tests/test_hourly_queue_reconciliation.py",
+        "tests/test_autonomous_loop.py"
+      ],
+      "reason": "Terminal outcomes, absent evidence and busy registry require different stop/retry/no-write decisions; no production scheduler is exercised.",
+      "id": 10,
+      "candidate_cases": 21,
+      "baseline_test_file_sloc": 797,
+      "candidate_test_file_sloc": 797
+    },
+    {
+      "obligation": "Immutable contracts and external schemas",
+      "disposition": "CONSOLIDATE",
+      "owner": "warden.contracts / schemas / venue_policy",
+      "baseline_cases": 73,
+      "sources": [
+        "tests/test_contracts.py",
+        "tests/test_experiment_spec_schema.py",
+        "tests/test_venue_policy.py"
+      ],
+      "reason": "Only the sample_contract preset defaults are shared; all invalid external payload, immutable hash, cost and policy boundaries remain. No STATIC_COVERED retirement.",
+      "id": 11,
+      "candidate_cases": 73,
+      "baseline_test_file_sloc": 401,
+      "candidate_test_file_sloc": 401
+    },
+    {
+      "obligation": "Numerical statistics and diagnostic contracts",
+      "disposition": "CONSOLIDATE",
+      "owner": "warden.gates / diagnostics / ML4T",
+      "baseline_cases": 48,
+      "sources": [
+        "tests/test_gates_v2_math.py",
+        "tests/test_issue4_diagnostics.py",
+        "tests/test_ticket04_statistical_guards.py",
+        "tests/test_gates_and_runner.py"
+      ],
+      "reason": "Neighbor signs/retention are parametrized with all seven old scenarios plus five boundaries. Independent PSR/DSR/HAC, purge, audit, lottery and cost counterexamples remain.",
+      "id": 12,
+      "candidate_cases": 59,
+      "baseline_test_file_sloc": 1558,
+      "candidate_test_file_sloc": 1559
+    },
+    {
+      "obligation": "Family gates through the native engine",
+      "disposition": "KEEP",
+      "owner": "warden.runner / evaluation / ML4T Engine",
+      "baseline_cases": 28,
+      "sources": [
+        "tests/test_gates_v2_integration.py",
+        "tests/test_ticket07_engine_cutover.py",
+        "tests/test_ticket09_carry_and_meta_gates.py"
+      ],
+      "reason": "Positive/negative carry, parent overlays, funding clocks, cost scaling and full audit/qualification wiring differ from pure mathematical tests; preserve the Stage-1 serial witness.",
+      "id": 13,
+      "candidate_cases": 28,
+      "baseline_test_file_sloc": 2623,
+      "candidate_test_file_sloc": 2623
+    },
+    {
+      "obligation": "Execution accounting and native simulator oracles",
+      "disposition": "CONSOLIDATE",
+      "owner": "warden.evaluation / ML4T Engine / shadow_engine_parity",
+      "baseline_cases": 38,
+      "sources": [
+        "tests/test_ticket06_shadow_engine_parity.py",
+        "tests/test_execution_math_ledger.py",
+        "tests/test_exact_funding_cashflows.py",
+        "tests/test_cash_rebalancer.py",
+        "tests/test_signal_strategy.py"
+      ],
+      "reason": "Share only equivalent OHLCV and scheduled-order input scaffolding. All 20 shadow test functions, independent expected arithmetic, and optional real-data calendar/scaling checks are unchanged. Auto-review blocked replacing those optional checks. Other ledger, funding, rebalancer and signal cases retain distinct obligations.",
+      "id": 14,
+      "candidate_cases": 38,
+      "baseline_test_file_sloc": 1414,
+      "candidate_test_file_sloc": 1370
+    },
+    {
+      "obligation": "Registry search debt and selection groups",
+      "disposition": "KEEP",
+      "owner": "warden.registry / selection / lineage",
+      "baseline_cases": 34,
+      "sources": [
+        "tests/test_registry.py",
+        "tests/test_registry_parent_stream.py",
+        "tests/test_spec109_f_selection_groups.py",
+        "tests/test_gates_v2_pr3_registry_and_redteam.py"
+      ],
+      "reason": "Frozen historical schemas are independent migration inputs; grouping, poisoned debt, append-only transitions and correlated clone limits are not duplicate economic calculations.",
+      "id": 15,
+      "candidate_cases": 34,
+      "baseline_test_file_sloc": 1517,
+      "candidate_test_file_sloc": 1517
+    },
+    {
+      "obligation": "Research lifecycle and outcome memory",
+      "disposition": "KEEP",
+      "owner": "warden lifecycle / research_outcome_memory / RG-04",
+      "baseline_cases": 50,
+      "sources": [
+        "tests/test_research_lifecycle.py",
+        "tests/test_research_outcome_memory.py",
+        "tests/test_rg04_outcome_accounting.py"
+      ],
+      "reason": "Retain the 726-line historical lifecycle golden fixture, source attribution and all terminal/uncertain outcome accounting.",
+      "id": 16,
+      "candidate_cases": 50,
+      "baseline_test_file_sloc": 549,
+      "candidate_test_file_sloc": 549
+    },
+    {
+      "obligation": "Behavioral evidence at admission and release",
+      "disposition": "KEEP",
+      "owner": "warden.behaviour_gate / warden_ops.release",
+      "baseline_cases": 11,
+      "sources": [
+        "tests/test_behaviour_gate.py",
+        "tests/test_behaviour_receipt_gate.py"
+      ],
+      "reason": "Admission requires evidence; release validates evidence only when supplied. Similar receipt checks protect different owners and closure/parameter bindings.",
+      "id": 17,
+      "candidate_cases": 11,
+      "baseline_test_file_sloc": 199,
+      "candidate_test_file_sloc": 199
+    },
+    {
+      "obligation": "Frozen intent, independent review and novelty",
+      "disposition": "KEEP",
+      "owner": "warden research_intent / admission / novelty",
+      "baseline_cases": 49,
+      "sources": [
+        "tests/test_rg03_candidate_admission.py",
+        "tests/test_rg05_research_intent.py",
+        "tests/test_rg07_novelty.py",
+        "tests/test_rg_review_regressions.py",
+        "tests/test_rg09_integrated_governance.py"
+      ],
+      "reason": "Frozen binding, no self-review, missing-judge refusal, immutable budgets and prior-evidence relations are distinct. Existing shared approval helpers already remove repeated setup.",
+      "id": 18,
+      "candidate_cases": 49,
+      "baseline_test_file_sloc": 1090,
+      "candidate_test_file_sloc": 1090
+    },
+    {
+      "obligation": "Benchmarks and incremental research",
+      "disposition": "KEEP",
+      "owner": "RG-02 / RG-06",
+      "baseline_cases": 27,
+      "sources": [
+        "tests/test_rg02_benchmark_comparison.py",
+        "tests/test_rg06_incremental.py"
+      ],
+      "reason": "Benchmark identities and additional research claims require independently bound outcome evidence, not just a numerical result.",
+      "id": 19,
+      "candidate_cases": 27,
+      "baseline_test_file_sloc": 316,
+      "candidate_test_file_sloc": 316
+    },
+    {
+      "obligation": "One-shot exposure and qualification",
+      "disposition": "KEEP",
+      "owner": "warden.exposure / qualify / portfolio / ML4T refit",
+      "baseline_cases": 51,
+      "sources": [
+        "tests/test_rg08_holdout_batch.py",
+        "tests/test_holdout_claims.py",
+        "tests/test_holdout_execution_parity.py",
+        "tests/test_pr4_portfolio_qualification.py",
+        "tests/test_p2_t11.py"
+      ],
+      "reason": "Synthetic claims, read-start commit ordering, permanent spend, portfolio alignment and refit training cutoffs remain separate. No actual sealed data is accessed.",
+      "id": 20,
+      "candidate_cases": 51,
+      "baseline_test_file_sloc": 1987,
+      "candidate_test_file_sloc": 1987
+    },
+    {
+      "obligation": "Dataset identity, provenance and provider capabilities",
+      "disposition": "KEEP",
+      "owner": "warden.provenance / market_snapshot / ML4T adapters",
+      "baseline_cases": 26,
+      "sources": [
+        "tests/test_data_admission.py",
+        "tests/test_dataset_manifest_resolution.py",
+        "tests/test_market_snapshot.py",
+        "tests/test_ml4t_catalog_v2_resolution.py",
+        "tests/test_ml4t_lake_adapter.py",
+        "tests/test_legacy_instrument_semantics.py"
+      ],
+      "reason": "Pinned bytes, declared origin, provider/data-kind semantics and namespace precedence are runtime contracts that static analysis cannot prove.",
+      "id": 21,
+      "candidate_cases": 26,
+      "baseline_test_file_sloc": 613,
+      "candidate_test_file_sloc": 613
+    },
+    {
+      "obligation": "Point-in-time gateway and exploratory fence",
+      "disposition": "KEEP",
+      "owner": "warden.market_data / warden_evidence.exploratory_fence",
+      "baseline_cases": 36,
+      "sources": [
+        "tests/test_holdout_fence.py",
+        "tests/test_p2_t09.py"
+      ],
+      "reason": "Boundary timestamps, empty validation windows, labels, warmup, quotes and source-byte pins protect different leakage routes before reservation.",
+      "id": 22,
+      "candidate_cases": 36,
+      "baseline_test_file_sloc": 748,
+      "candidate_test_file_sloc": 748
+    },
+    {
+      "obligation": "Resolve, compile and promote immutable artifacts",
+      "disposition": "CONSOLIDATE",
+      "owner": "warden.resolve_data / compile / promote",
+      "baseline_cases": 163,
+      "sources": [
+        "tests/test_spec109_i_resolve_data.py",
+        "tests/test_spec109_j_compile_sandbox.py",
+        "tests/test_spec109_k_promote_contract.py"
+      ],
+      "reason": "All 163 cases and assertions retained. Share only equivalent J/K lake, policy-writing, signing, envelope and snapshot scaffolding. Resolver's schema-only lake and distinct policy remain separate.",
+      "id": 23,
+      "candidate_cases": 163,
+      "baseline_test_file_sloc": 3228,
+      "candidate_test_file_sloc": 2940
+    },
+    {
+      "obligation": "Dataset construction and publication",
+      "disposition": "KEEP",
+      "owner": "warden_evidence.dataset_builder / ML4T",
+      "baseline_cases": 65,
+      "sources": [
+        "tests/test_p2_t17.py",
+        "tests/test_p2_t18.py"
+      ],
+      "reason": "CSV/session and crypto/funding builders have different clocks, auxiliary schemas and eligibility. Repeated-looking setup encodes independent data contracts, atomic publication and PIT failure modes.",
+      "id": 24,
+      "candidate_cases": 65,
+      "baseline_test_file_sloc": 1633,
+      "candidate_test_file_sloc": 1633
+    },
+    {
+      "obligation": "Causal proof, feature identity and execution binding",
+      "disposition": "KEEP",
+      "owner": "warden.leakage / protocols / evaluation / feature_cache",
+      "baseline_cases": 46,
+      "sources": [
+        "tests/test_warden_leakage.py",
+        "tests/test_issue4_leakage_adversarial.py",
+        "tests/test_feature_cache_proofs.py",
+        "tests/test_run_bound_causality.py",
+        "tests/test_p2_t10.py",
+        "tests/test_verify_failfast.py"
+      ],
+      "reason": "Prefix shocks, null masks, asynchronous labels, issued proofs, config/code/data drift and cache recovery are distinct; retain the cache serial witness and interaction ordering.",
+      "id": 25,
+      "candidate_cases": 46,
+      "baseline_test_file_sloc": 1555,
+      "candidate_test_file_sloc": 1555
+    },
+    {
+      "obligation": "Protected imports, manifests and structural guards",
+      "disposition": "BLOCKED",
+      "owner": "warden_ops.integrity / gates / runner",
+      "baseline_cases": 67,
+      "sources": [
+        "tests/test_ticket02_ast_boundaries.py"
+      ],
+      "reason": "All 67 cases retained. Auto-review rejected removing two mixed structural tests without demonstrated replacements for every constituent check. DuckDB/manifest faults were detected by original behavioral tests; remaining structural retirement not authorized by review.",
+      "id": 26,
+      "candidate_cases": 67,
+      "baseline_test_file_sloc": 568,
+      "candidate_test_file_sloc": 568
+    },
+    {
+      "obligation": "Reviewed strategy incident fixture",
+      "disposition": "BLOCKED",
+      "owner": "archived review fixture / scientific owner",
+      "baseline_cases": 2,
+      "sources": [
+        "tests/test_liquidation_episode_fixture.py"
+      ],
+      "reason": "The strict xfail documents inactive-union-bar holding-time behavior in reviewed strategy bytes. Changing that scientific behavior is explicitly outside this campaign.",
+      "id": 27,
+      "candidate_cases": 2,
+      "baseline_test_file_sloc": 51,
+      "candidate_test_file_sloc": 51
+    }
+  ],
+  "retirements": {
+    "disposition": "RETIRED",
+    "files": [
+      {
+        "lines": 31,
+        "path": "tests/fixtures/p2_t16/af30_step3_closure.md",
+        "sloc": 29
+      },
+      {
+        "lines": 33,
+        "path": "tests/fixtures/p2_t16/af30_step3_closure_rendered.md",
+        "sloc": 31
+      },
+      {
+        "lines": 29,
+        "path": "tests/fixtures/p2_t16/campaign_projection.json",
+        "sloc": 29
+      },
+      {
+        "lines": 57,
+        "path": "tests/fixtures/p2_t16/campaign_report.md",
+        "sloc": 38
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t16/carver_daily_decisions.md",
+        "sloc": 28
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t16/fx_stage3_closure.md",
+        "sloc": 34
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t16/fx_stage3_closure_unblocked.md",
+        "sloc": 34
+      },
+      {
+        "lines": 12,
+        "path": "tests/fixtures/p2_t16/parity_trial_metadata.json",
+        "sloc": 12
+      },
+      {
+        "lines": 22,
+        "path": "tests/fixtures/p2_t16/preflight_thesis_cards.json",
+        "sloc": 22
+      },
+      {
+        "lines": 10,
+        "path": "tests/fixtures/p2_t16/preflight_trial_streams.json",
+        "sloc": 10
+      },
+      {
+        "lines": 260,
+        "path": "tests/fixtures/p2_t16/research_outcome_inventory.json",
+        "sloc": 260
+      },
+      {
+        "lines": 9,
+        "path": "tests/fixtures/p2_t16/revision_prereg.json",
+        "sloc": 9
+      },
+      {
+        "lines": 67,
+        "path": "tests/fixtures/p2_t16/shadow_calibration.json",
+        "sloc": 67
+      },
+      {
+        "lines": 77,
+        "path": "tests/fixtures/p2_t19/fx_daily_session_roll.yaml",
+        "sloc": 61
+      },
+      {
+        "lines": 35,
+        "path": "tests/fixtures/p2_t20/contracts/cme_es_nq_15m_syncster_v2.yaml",
+        "sloc": 31
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t20/contracts/crypto_perps_broad_1h_v2.yaml",
+        "sloc": 31
+      },
+      {
+        "lines": 36,
+        "path": "tests/fixtures/p2_t20/contracts/fx_majors_1d_ny_close_v2.yaml",
+        "sloc": 31
+      },
+      {
+        "lines": 56,
+        "path": "tests/fixtures/p2_t20/specs/cme_es_nq_15m_syncster_v2.yaml",
+        "sloc": 49
+      },
+      {
+        "lines": 70,
+        "path": "tests/fixtures/p2_t20/specs/crypto_perps_broad_1h_v2.yaml",
+        "sloc": 58
+      },
+      {
+        "lines": 55,
+        "path": "tests/fixtures/p2_t20/specs/fx_majors_1d_ny_close_v2.yaml",
+        "sloc": 49
+      },
+      {
+        "lines": 305,
+        "path": "tests/fixtures/untracked_review/ts_breakout_20_1h.py",
+        "sloc": 271
+      }
+    ],
+    "reason": "The only test consumers were removed by Epoch 2 commit 68fdf193f4bab34f14b47aff6dd86943f1aa3fee. Explicit searches of src/scripts/tests/docs/.github found no active consumers of these paths. No active test case removed."
+  },
+  "direct_equivalence": [
+    {
+      "checks_passed": 28,
+      "checks": [
+        "contract:CRYPTO_PERPS_1H_V1:[]",
+        "contract:CRYPTO_PERPS_1H_V1:['n_folds']",
+        "contract:CRYPTO_PERPS_1H_V1:['funding_bps_per_8h', 'taker_fee_bps']",
+        "contract:CRYPTO_PERPS_1H_V1:['data_provenance', 'data_snapshot_sha256']",
+        "contract:CRYPTO_PERPS_5M_V1:[]",
+        "contract:CRYPTO_PERPS_5M_V1:['n_folds']",
+        "contract:CRYPTO_PERPS_5M_V1:['funding_bps_per_8h', 'taker_fee_bps']",
+        "contract:CRYPTO_PERPS_5M_V1:['data_provenance', 'data_snapshot_sha256']",
+        "contract:FX_MAJORS_15M_V1:[]",
+        "contract:FX_MAJORS_15M_V1:['n_folds']",
+        "contract:FX_MAJORS_15M_V1:['funding_bps_per_8h', 'taker_fee_bps']",
+        "contract:FX_MAJORS_15M_V1:['data_provenance', 'data_snapshot_sha256']",
+        "contract:UNKNOWN_V1:[]",
+        "contract:UNKNOWN_V1:['n_folds']",
+        "contract:UNKNOWN_V1:['funding_bps_per_8h', 'taker_fee_bps']",
+        "contract:UNKNOWN_V1:['data_provenance', 'data_snapshot_sha256']",
+        "lake:j:{}",
+        "lake:j:{'symbols': ('EURUSD',), 'days': ('02',), 'per_day': 3}",
+        "lake:j:{'symbols': ('BTCUSDT',), 'asset_class': 'crypto_perps', 'cadence': 'hour', 'per_day': 3}",
+        "lake:j:{'partitions': ('year=2021/month=01',), 'per_day': 3, 'acceptance': False}",
+        "signed-policy:j",
+        "requirement:j:{}",
+        "requirement:j:{'frequency': '4h', 'symbols': ['GBPUSD']}",
+        "lake:k:{}",
+        "lake:k:{'symbols': ('EURUSD',), 'days': ('02',), 'per_day': 3}",
+        "signed-policy:k",
+        "requirement:k:{}",
+        "requirement:k:{'frequency': '4h', 'symbols': ['GBPUSD']}"
+      ],
+      "normalization": "Only filesystem-specific observed_leaf_stats and catalog/entry identities derived from them. All generation receipts, Parquet bytes, schemas, metadata, policies and HMACs compare exactly."
+    },
+    {
+      "checks_passed": 18,
+      "checks": [
+        "ohlcv:0:quotes=False",
+        "ohlcv:0:quotes=True",
+        "ohlcv:1:quotes=False",
+        "ohlcv:1:quotes=True",
+        "ohlcv:5:quotes=False",
+        "ohlcv:5:quotes=True",
+        "orders:{}:rules=NoneType",
+        "orders:{}:rules=StopLoss",
+        "orders:{}:rules=TrailingStop",
+        "orders:{0: 12.5, 2: -12.5}:rules=NoneType",
+        "orders:{0: 12.5, 2: -12.5}:rules=StopLoss",
+        "orders:{0: 12.5, 2: -12.5}:rules=TrailingStop",
+        "orders:{0: 10.0, 1: -10.0, 2: -20.0, 3: 20.0}:rules=NoneType",
+        "orders:{0: 10.0, 1: -10.0, 2: -20.0, 3: 20.0}:rules=StopLoss",
+        "orders:{0: 10.0, 1: -10.0, 2: -20.0, 3: 20.0}:rules=TrailingStop",
+        "orders:{1: 0.0}:rules=NoneType",
+        "orders:{1: 0.0}:rules=StopLoss",
+        "orders:{1: 0.0}:rules=TrailingStop"
+      ],
+      "compared": "Exact Polars schemas/values; exact broker rule/order sequence, quantities, constructor state and final bar index. Financial oracles and optional real-data checks unchanged."
+    }
+  ],
+  "fault_experiments": {
+    "original_revision": "eedde7d2a5225f162d9641f159a65f3babaf8597",
+    "candidate_revision": "a5d74380b0cb05e64e1f04a0b2596f3f54ac6e16",
+    "later_change": "Shared shadow inputs and guaranteed recovery-fixture cleanup; the original five fault-selected tests and all production source remain unchanged.",
+    "root": "artifacts/faults/ in the dedicated disposable checkout; machine-specific locations retained locally",
+    "results": [
+      {
+        "experiment": "original-duckdb",
+        "cases": 12,
+        "failed": 4,
+        "failed_names": [
+          "test_strategy_dynamic_import_and_exec_primitives_fail_closed[strategies/candidates/bad_duckdb.py-import duckdb\\n]",
+          "test_strategy_dynamic_import_and_exec_primitives_fail_closed[strategies/books/bad_duckdb_from.py-from duckdb import connect\\n]",
+          "test_strategy_dynamic_import_and_exec_primitives_fail_closed[strategies/candidates/bad_duckdb_sub.py-def f():\\n    import duckdb.connect\\n]",
+          "test_strategy_scan_carries_no_exemption_machinery"
+        ],
+        "junit_sha256": "8c0bd0d97afc434fa8b0dad8d7d0d8fab3787e8222c47d0e7548bc581fb10fa9",
+        "log_sha256": "1649ae7aedb72c88fc51a530f3ee52f2c02ddc2155144c25d58efa4cd431dcef"
+      },
+      {
+        "experiment": "original-manifest",
+        "cases": 8,
+        "failed": 8,
+        "failed_names": [
+          "test_unlisted_protected_file_fails_closed[contracts/late_contract.yaml]",
+          "test_unlisted_protected_file_fails_closed[contracts/late_contract.yml]",
+          "test_unlisted_protected_file_fails_closed[contracts/datasets/late_dataset.json]",
+          "test_unlisted_protected_file_fails_closed[src/warden/late_evaluator.py]",
+          "test_unlisted_protected_file_fails_closed[src/warden/nested/late_evaluator.py]",
+          "test_unlisted_protected_file_fails_closed[src/warden_ops/late_ops.py]",
+          "test_unlisted_protected_file_fails_closed[src/warden_evidence/late_evidence.py]",
+          "test_manifest_omitting_a_protected_file_fails_closed"
+        ],
+        "junit_sha256": "7548195c45b09a1115098602199e0afbd69853ba792fc4d00005c1853ef4ed05",
+        "log_sha256": "36b643767a798534acf395e81d6f4a62d6dadefebf7187fbf15e6f869f8cd2bd"
+      },
+      {
+        "experiment": "original-neighbor",
+        "cases": 1,
+        "failed": 1,
+        "failed_names": [
+          "test_evaluate_neighbor_stability_sign_safe_and_boundaries"
+        ],
+        "junit_sha256": "4c5d0793ddbbcb20dcaa384a3a8f96046c9e9535fff783cefec20101524ec79d",
+        "log_sha256": "c08daa848f74eb0d9267dff10cc5141fe303f3c0a80fc5cd43efca04a4798de0"
+      },
+      {
+        "experiment": "original-retention",
+        "cases": 1,
+        "failed": 0,
+        "failed_names": [],
+        "junit_sha256": "e36d43e1872bcf9d66cc733d46917a7b4d27c2809068c5aa796fa4d8a55fd0c0",
+        "log_sha256": "4f91b9074af4cf77696e5000ce6a3532aadda8b4e3f58664d257a81a8d78581a"
+      },
+      {
+        "experiment": "original-pin",
+        "cases": 3,
+        "failed": 1,
+        "failed_names": [
+          "test_an_edited_contract_pin_is_refused"
+        ],
+        "junit_sha256": "8aa19d3013c4e98416d91a41c2f4e839a8c70069bcb655206754b45416f19266",
+        "log_sha256": "e3e7e90303ec9b49ae03e6742e0b2e65c65a15a95eaf39b4e449258236ede5d8"
+      },
+      {
+        "experiment": "candidate-duckdb",
+        "cases": 12,
+        "failed": 4,
+        "failed_names": [
+          "test_strategy_dynamic_import_and_exec_primitives_fail_closed[strategies/candidates/bad_duckdb.py-import duckdb\\n]",
+          "test_strategy_dynamic_import_and_exec_primitives_fail_closed[strategies/books/bad_duckdb_from.py-from duckdb import connect\\n]",
+          "test_strategy_dynamic_import_and_exec_primitives_fail_closed[strategies/candidates/bad_duckdb_sub.py-def f():\\n    import duckdb.connect\\n]",
+          "test_strategy_scan_carries_no_exemption_machinery"
+        ],
+        "junit_sha256": "fe458f95342710f8985fc198a5174d922ef9a70e20f07394be66cc76ad3641b8",
+        "log_sha256": "977df4406aa0b3c087ef121b3de5279f1246f4a1404e500e40a8971e097e8ace"
+      },
+      {
+        "experiment": "candidate-manifest",
+        "cases": 8,
+        "failed": 8,
+        "failed_names": [
+          "test_unlisted_protected_file_fails_closed[contracts/late_contract.yaml]",
+          "test_unlisted_protected_file_fails_closed[contracts/late_contract.yml]",
+          "test_unlisted_protected_file_fails_closed[contracts/datasets/late_dataset.json]",
+          "test_unlisted_protected_file_fails_closed[src/warden/late_evaluator.py]",
+          "test_unlisted_protected_file_fails_closed[src/warden/nested/late_evaluator.py]",
+          "test_unlisted_protected_file_fails_closed[src/warden_ops/late_ops.py]",
+          "test_unlisted_protected_file_fails_closed[src/warden_evidence/late_evidence.py]",
+          "test_manifest_omitting_a_protected_file_fails_closed"
+        ],
+        "junit_sha256": "148d4406b9e2b2d692468200c86758debb5d08ae8e4193e35bca494e76ab52b8",
+        "log_sha256": "1a487164d7ab63147f99d187720bf4ee3b0e5e428f7a65582e96c159adac386e"
+      },
+      {
+        "experiment": "candidate-neighbor",
+        "cases": 12,
+        "failed": 2,
+        "failed_names": [
+          "test_evaluate_neighbor_stability_sign_safe_and_boundaries[negative-tail]",
+          "test_evaluate_neighbor_stability_sign_safe_and_boundaries[zero-tail]"
+        ],
+        "junit_sha256": "419bf7f21532d93fe9d8955b20d29dcccc388381f162b6ef1ab1a110221cf33c",
+        "log_sha256": "b66b85871f6da5a7d486e2ca41c295696e5cd50d6260d817ed186e173ec5117c"
+      },
+      {
+        "experiment": "candidate-retention",
+        "cases": 12,
+        "failed": 1,
+        "failed_names": [
+          "test_evaluate_neighbor_stability_sign_safe_and_boundaries[below-retention]"
+        ],
+        "junit_sha256": "e262fe0818b477ff75031ae0b733b8e064706c921666b5081942ac4e6ce2d0b2",
+        "log_sha256": "7462c2a212c3ac0b89e43e970c0e2bd2f68cf303dee24e593dd92d71fd564780"
+      },
+      {
+        "experiment": "candidate-pin",
+        "cases": 3,
+        "failed": 1,
+        "failed_names": [
+          "test_an_edited_contract_pin_is_refused"
+        ],
+        "junit_sha256": "e66d8f03f2a3b925f6fe615ebd495cbc7a0d86878d33048aa3cde9cbd5d25c6a",
+        "log_sha256": "8e5b64b15ecc33073aa8c8033f666b08307b2301c1c204bb4ed2eadceb3343bf"
+      }
+    ]
+  },
+  "reviews": {
+    "method": "Direct standards and specification review by executor; no delegation.",
+    "finding_resolved": "Preserve old exact 0.0 assertions in the parameterized neighbor family. Also guarantee fixture-worker cancellation after failed admission assertions, without changing the existing deadline.",
+    "limits": "No global minimal-code theorem; 50% source target remains unmet. No active runtime obligation retired solely on static typing."
+  },
+  "unchanged_boundaries": [
+    "src",
+    "scripts",
+    "strategies",
+    "pyproject.toml",
+    "uv.lock",
+    "native acceptance rules",
+    "protected inventory expectations",
+    "scientific thresholds",
+    "two optional live-data skips",
+    "strict reviewed-strategy xfail"
+  ],
+  "recovery_cleanup": {
+    "source_commit": "d4ff8ddd1826fa39af3bf617ddff1453bfb4ec3b",
+    "fault": "Expire only the disposable test's admission deadline immediately.",
+    "expected": "The original admission assertion must fail; the spawned worker must still be cancelled.",
+    "observed": {
+      "failed_tests": 1,
+      "pytest_seconds": 0.76,
+      "test_seconds": 0.503,
+      "worker_registered": true,
+      "states": [
+        "QUEUED",
+        "RUNNING",
+        "RUNNING",
+        "CANCEL_REQUESTED",
+        "STOPPED_REVIEW"
+      ],
+      "no_live_fixture_worker": true,
+      "junit_sha256": "9bcec6cebbe84d2f0f5f37a45754890b4bd0e8d6bb6daa2c7cbeacc5bd6d702c"
+    },
+    "restored": true,
+    "acceptance_deadline_seconds": 15
+  },
+  "prepublication_native_attempt": {
+    "test_source_commit": "1821bb463842cb1f52fd020daefa17f70d9ae033",
+    "release_id": "f03ca6e98de6048b4a5ac88cd966ca389d03de1b666ffdfde18965f400f51724",
+    "verification_id": "72930d15bdcf5a61f30365f1080c6cf76adac2e164be655401dbd3c897dfb84c",
+    "state": "FAILED",
+    "checks": {
+      "ast-boundaries": true,
+      "cache-performance-witness": true,
+      "collection-inventory": true,
+      "environment-integrity": true,
+      "environment-preflight": true,
+      "fast-source-checks": true,
+      "full-suite": false,
+      "protected-inventory": true,
+      "source-integrity": true,
+      "stage1-performance-witness": true
+    },
+    "collection_count": 1048,
+    "pytest_suite": {
+      "passed": 1042,
+      "failed": 1,
+      "skipped": 2,
+      "xfail": 1,
+      "seconds": 695.94
+    },
+    "witness": {
+      "passed": 2,
+      "seconds": 10.41
+    },
+    "reason": "Existing 15-second admission deadline failed; missing test cleanup waited for the fixture's 600-second resource limit. The original protection is retained and cancellation now runs in finally."
+  }
+}

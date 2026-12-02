@@ -36,6 +36,13 @@ def _inventory(root, *, interpreter=None):
         raise ValueError("unverified dependency root")
     entries = []
     size = 0
+    python_aliases = set()
+    if interpreter is not None:
+        python_aliases.update({"bin/python", "bin/python3", f"bin/python{interpreter['minor']}"})
+        # CPython 3.14 venv creates this exact UTF-8 alias. It must still
+        # resolve to the same verified interpreter and its link is inventoried.
+        if interpreter["minor"] == "3.14":
+            python_aliases.add("bin/𝜋thon")
 
     def walk(directory):
         nonlocal size
@@ -48,13 +55,10 @@ def _inventory(root, *, interpreter=None):
             if stat.S_ISLNK(mode):
                 # Conventional venv aliases only; never traverse arbitrary links.
                 target = os.readlink(path)
-                if rel == "lib64" and target == "lib":
-                    pass
-                elif (interpreter is not None and rel in {
-                        "bin/python", "bin/python3", f"bin/python{interpreter['minor']}"}
-                        and path.resolve() == interpreter["resolved"]):
-                    pass
-                else:
+                lib_alias = rel == "lib64" and target == "lib"
+                python_alias = (interpreter is not None and rel in python_aliases
+                                and path.resolve() == interpreter["resolved"])
+                if not (lib_alias or python_alias):
                     raise ValueError("unexpected dependency symlink: " + rel)
                 entries.append([rel, "link", target])
             elif stat.S_ISDIR(mode):

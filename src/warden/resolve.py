@@ -81,7 +81,7 @@ CATALOG_REL = Path(".catalog") / "research-dataset-catalog.json"
 METADATA_DIR = Path(".metadata")
 
 #: Frequencies a minute store is resampled into (lane J owns the resampling itself).
-RESAMPLED_FROM_MINUTE = frozenset({"5m", "15m", "30m", "1h", "4h"})
+RESAMPLED_FROM_MINUTE = frozenset({"5m", "15m", "30m", "1h", "4h", "12h"})
 #: The cadence a requirement is *sourced* from: anything intraday below a day comes from
 #: the canonical minute store, a daily requirement from the daily store.
 
@@ -121,7 +121,7 @@ SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9._-]*$")
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 AssetClass = Literal["crypto_perps", "fx", "indices", "metals", "commodities", "multi_asset"]
-Frequency = Literal["1m", "5m", "15m", "30m", "1h", "4h", "1d"]
+Frequency = Literal["1m", "5m", "15m", "30m", "1h", "4h", "12h", "1d"]
 PriceBasis = Literal["ohlcv", "ohlcv_funding", "quote_ohlcv"]
 ExecutionMode = Literal["NEXT_BAR", "QUOTE_SIDE"]
 
@@ -148,6 +148,16 @@ def _utc_timestamp(value: object) -> datetime:
 
 UTCDatetime = Annotated[AwareDatetime, BeforeValidator(_utc_timestamp)]
 Symbol = Annotated[str, Field(pattern=SYMBOL_PATTERN.pattern)]
+
+
+class MixedAssetComponent(BaseModel):
+    """A declared component, never inferred from ticker spelling."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    asset_class: Literal["crypto_perps", "fx", "indices", "metals", "commodities"]
+    symbols: tuple[Symbol, ...] = Field(min_length=1)
+    instrument_semantics: Literal["spot_fx", "spot_metal_proxy", "index_cfd", "perpetual", "continuous_futures", "individual_futures"]
+    source_frequency: Literal["1h"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DataRequirement(BaseModel):
@@ -177,6 +187,8 @@ class DataRequirement(BaseModel):
         "continuous_futures", "individual_futures",
     ] | None = Field(default=None, exclude_if=lambda value: value is None)
 
+    components: tuple[MixedAssetComponent, ...] = Field(default=(), exclude_if=lambda value: not value)
+
     def canonical_payload(self) -> dict[str, Any]:
         payload = self.model_dump(mode="json")
         if self.instrument_semantics is None:
@@ -195,10 +207,18 @@ class DataRequirement(BaseModel):
             raise ValueError("declare either explicit `symbols` or `all_in_family`, not both")
         if not self.all_in_family and not self.symbols:
             raise ValueError("declare explicit `symbols` or set `all_in_family: true`")
-        if self.source_frequency is not None and (self.asset_class != "crypto_perps" or self.frequency != "1h"):
-            raise ValueError("native hourly sourcing requires a 1h crypto_perps requirement")
+        if self.source_frequency is not None and (self.asset_class != "crypto_perps" or self.frequency not in ("1h", "4h", "12h", "1d")):
+            raise ValueError("native hourly sourcing requires a compatible crypto_perps cadence (1h, 4h, 12h, 1d)")
+        if self.frequency == "12h" and self.asset_class != "crypto_perps":
+            raise ValueError("12h UTC aggregation is currently qualified only for crypto_perps")
         if len(set(self.symbols)) != len(self.symbols):
             raise ValueError("`symbols` must not repeat a symbol")
+        if self.components:
+            if self.asset_class != "multi_asset" or self.all_in_family or self.instrument_semantics is not None:
+                raise ValueError("components require explicit mixed-asset symbols and per-component semantics")
+            members = [s for component in self.components for s in component.symbols]
+            if len(members) != len(set(members)) or set(members) != set(self.symbols):
+                raise ValueError("components must partition the exact mixed-asset symbol basket")
         return self
 
     @property
@@ -517,6 +537,66 @@ def _observe_generation(root: Path, entry: Mapping[str, Any]) -> tuple[dict[str,
     return generation, generation["metadata"], raw
 
 
+def resolve_auxiliary_generation(
+    root: Path | str, *, symbol: str, data_kind: str, provider: str,
+    frequency: str, instrument_semantics: str, price_type: str | None = None,
+    window_start: datetime | None = None, window_end: datetime | None = None,
+) -> dict[str, Any]:
+    """Bind one explicit auxiliary series to committed producer evidence.
+
+    Aggregate or secondary entries are diagnostics only. No dataset-key
+    guessing, implicit substitution or price-byte access takes place here.
+    """
+    if (window_start is None) != (window_end is None):
+        raise ValueError("auxiliary coverage requires both window bounds")
+    if window_start is not None and window_end is not None and (window_start.utcoffset() is None
+            or window_end.utcoffset() is None or window_start >= window_end):
+        raise ValueError("auxiliary coverage requires an ordered timezone-aware window")
+    base = Path(root).resolve()
+    assert_never_holdout(str(base), role="auxiliary lake root")
+    catalog_path = (base / CATALOG_REL).resolve()
+    assert_never_holdout(str(catalog_path), role="auxiliary catalog")
+    if not catalog_path.is_relative_to(base):
+        raise ValueError("auxiliary catalog escapes lake root")
+    catalog = _read_json(catalog_path)
+    if (not isinstance(catalog, dict) or not isinstance(catalog.get("entries"), list)
+            or catalog.get("schema_version") != _LAKE_V2_SCHEMA
+            or catalog.get("catalog_identity") != _canonical_sha256(
+                {key: value for key, value in catalog.items() if key != "catalog_identity"})):
+        raise ValueError("auxiliary catalog identity mismatch")
+    candidates = []
+    rejected = []
+    for entry in catalog["entries"]:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid auxiliary catalog entry")
+        if entry.get("data_kind") != data_kind or entry.get("symbol") not in (symbol, None):
+            continue
+        key = entry.get("dataset_key")
+        if (entry.get("symbol") != symbol or entry.get("provider") != provider
+                or entry.get("frequency") != frequency or entry.get("instrument_semantics") != instrument_semantics
+                or (price_type is not None and entry.get("price_type") != price_type)
+                or entry.get("authority") != "canonical" or entry.get("qualification") != "accepted"
+                or entry.get("store_present") is not True or entry.get("evidence_errors") or not entry.get("generation")):
+            rejected.append({"dataset_key": key, "reason": "unqualified_or_incompatible_exact_auxiliary_source"})
+            continue
+        try:
+            generation, _, _ = _observe_generation(base, entry)
+            intervals = generation.get("eligible_intervals")
+            if window_start is not None and window_end is not None and intervals is not None and not any(
+                    datetime.fromisoformat(lo) <= window_start and window_end <= datetime.fromisoformat(hi)
+                    for lo, hi in intervals):
+                raise ValueError("requested window lacks exact producer interval acceptance")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            rejected.append({"dataset_key": key, "reason": str(exc)})
+            continue
+        candidates.append({"dataset_key": key, "generation": generation,
+                           "consumer_identity": entry.get("consumer_identity"), "coverage": entry.get("coverage")})
+    if len(candidates) != 1:
+        return {"status": "refused", "reason": "ambiguous_auxiliary_generation" if candidates else "missing_qualified_auxiliary_generation",
+                "rejected_sources": rejected}
+    return {"status": "generation_bound", **candidates[0], "catalog_identity": catalog["catalog_identity"]}
+
+
 def _load_lake(
     requirement: DataRequirement, repo_root: Path, lake_root: Path | str | None
 ) -> LakeView:
@@ -571,6 +651,11 @@ def _load_lake(
         except (OSError, ValueError) as exc:
             return LakeView("unavailable", f"incomplete catalog publication: {exc}", str(root), cadence, {})
     domain_name = _LAKE_DOMAIN_ALIASES.get(requirement.asset_class, requirement.asset_class) if modern else requirement.asset_class
+    # The approved commodities policy covers explicitly requested spot-metal proxies.
+    # Producer taxonomy calls these metals; never map genuine futures or an unspecified
+    # commodity requirement to the CFD/spot quote store by name alone.
+    if modern and requirement.asset_class == "commodities" and requirement.instrument_semantics == "spot_metal_proxy":
+        domain_name = "metals"
     domain = [e for e in entries if isinstance(e, dict) and e.get("asset_class") == domain_name]
     same_cadence = [e for e in domain if _normalise_cadence(e.get("frequency")) == cadence]
     in_family = [e for e in same_cadence if requirement.sub_family is None
@@ -947,7 +1032,7 @@ def _resample_block(requirement: DataRequirement) -> dict[str, Any]:
         "source_frequency": requirement.resolved_source_frequency,
         "target_frequency": requirement.frequency,
         "rule": ("left-labelled, left-closed [t, t+interval) aggregation of the canonical "
-                 "minute store" if required else "native cadence; no resampling"),
+                 f"{requirement.resolved_source_frequency} store" if required else "native cadence; no resampling"),
     }
 
 
@@ -994,8 +1079,48 @@ def resolve_data_requirement(
             policy_document["reason"] = str(exc)
             return _fail_closed(req, "policy_unmapped_domain", str(exc), lake={}, policy=policy_document)
 
+    if req.components:
+        reports = []
+        for component in req.components:
+            child = DataRequirement(asset_class=component.asset_class, symbols=component.symbols,
+                                    instrument_semantics=component.instrument_semantics,
+                                    source_frequency=component.source_frequency, frequency=req.frequency,
+                                    min_start=req.min_start, price_basis=req.price_basis,
+                                    execution_mode=req.execution_mode)
+            reports.append(resolve_data_requirement(child, repo_root=root, lake_root=lake_root,
+                                                    policy=resolved_policy, allow_superset=allow_superset).to_dict())
+        # A generic mixed-asset policy cannot authorize a shared calendar or cost
+        # floor for these different instruments. Expose native component evidence;
+        # do not mint a composed contract from independent preflights.
+        return _fail_closed(req, "mixed_asset_execution_not_qualified",
+                            "component generations resolved independently; combined causal alignment, per-market costs and calendars require qualified composition",
+                            lake={"components": reports}, policy=policy_document, group=group)
+
     lake = _load_lake(req, root, lake_root)
     lake_payload = lake.to_dict()
+    if (req.asset_class == "crypto_perps" and req.price_basis == "ohlcv_funding"
+            and not req.all_in_family and lake.available and lake.root):
+        lake_payload["funding_generations"] = {}
+        # Diagnose auxiliary availability on the same venue as the selected price
+        # member, without declaring a plain OHLCV contract an executable substitute.
+        price_lake = _load_lake(req.model_copy(update={"price_basis": "ohlcv"}), root, lake_root)
+        for symbol in req.ordered_symbols:
+            try:
+                price = price_lake.symbols.get(symbol)
+                if price is None or price.provider is None or price.generation is None:
+                    raise ValueError("no committed exact price venue for funding")
+                observed = resolve_auxiliary_generation(lake.root, symbol=symbol, data_kind="funding_events",
+                                                        provider=price.provider, frequency="funding", instrument_semantics="perpetual")
+                if observed.get("status") == "generation_bound" and observed["catalog_identity"] != price_lake.catalog_identity:
+                    raise ValueError("catalog changed during funding resolution")
+                if observed.get("status") == "generation_bound":
+                    generation = observed.pop("generation")
+                    observed["generation_identity"] = generation["generation_identity"]
+                lake_payload["funding_generations"][symbol] = observed
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                lake_payload["funding_generations"][symbol] = {"status": "refused", "reason": str(exc)}
+        # A funding generation is not proof of marks, causal availability or
+        # native settlement alignment. Existing price-basis refusal remains.
     resample = _resample_block(req)
 
     if lake.outside_family:

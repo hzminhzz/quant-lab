@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -53,6 +54,7 @@ from warden.resolve import (
     generation_leaf_path,
     load_requirement,
     resolve_data_requirement,
+    resolve_auxiliary_generation,
 )
 from warden_evidence.dataset_builder.build import build_dataset
 from warden_evidence.dataset_builder.containment import (
@@ -78,6 +80,7 @@ __all__ = [
     "CompileWriteOnce",
     "CompiledArtifact",
     "compile_data_requirement",
+    "verify_training_requirement",
 ]
 
 #: Tensor the manifest's ``sandbox`` block is written under.  Promotion (lane K) validates
@@ -126,6 +129,8 @@ MAX_ABS_BAR_RETURN = {
     "30m": 0.05,
     "1h": 0.10,
     "4h": 0.20,
+    # A new 12h cadence retains the stricter existing intraday ceiling.
+    "12h": 0.20,
     "1d": 0.25,
 }
 #: A market domain whose bar returns are legitimately fatter than the generic table, in
@@ -390,10 +395,10 @@ def _align_up(start: datetime, frequency: str) -> datetime:
     return start if remainder == 0 else start + timedelta(seconds=seconds - remainder)
 
 
-def _window(requirement: DataRequirement, policy: VenuePolicy) -> tuple[datetime, datetime]:
-    """``(start, fence)`` with the grid and fence held, or a refusal naming the failure."""
+def _window(requirement: DataRequirement, policy: VenuePolicy, *, training_only: bool = False) -> tuple[datetime, datetime]:
+    """Use the authenticated policy; training verification narrows the fence to val_start."""
     frequency = requirement.frequency
-    fence = policy.holdout_start
+    fence = policy.val_start if training_only else policy.holdout_start
     interval = _interval(frequency)
     if int(fence.timestamp()) % int(interval.total_seconds()):
         raise CompileFenceError(
@@ -580,6 +585,8 @@ def _plan(
     report: ResolutionReport,
     policy: VenuePolicy,
     root: Path,
+    *,
+    training_only: bool = False,
 ) -> _Plan:
     payload = report.to_dict()
     group = report.selection_group_id or require_selection_group(
@@ -597,7 +604,7 @@ def _plan(
     if not basket:
         raise CompileRefused("the resolver reported no basket for a compile_required decision")
 
-    requested_start, fence = _window(requirement, policy)
+    requested_start, fence = _window(requirement, policy, training_only=training_only)
     dataset_keys: dict[str, str] = {}
     per_symbol: dict[str, list[tuple[PurePosixPath, datetime]]] = {}
     starts: dict[str, datetime] = {}
@@ -700,9 +707,11 @@ def _plan(
         "window_start": window_start.isoformat(),
         "basket": list(basket),
         "dataset_keys": dataset_keys,
+        **({"verification_only": True} if training_only else {}),
     }
     digest = _digest(identity)
-    dataset_id = f"sandbox_{requirement.asset_class}_{requirement.frequency}_{digest[:12]}_r1"
+    namespace = "trainproof" if training_only else "sandbox"
+    dataset_id = f"{namespace}_{requirement.asset_class}_{requirement.frequency}_{digest[:12]}_r1"
     contract_id = f"SANDBOX_{requirement.asset_class.upper()}_{requirement.frequency.upper()}_{digest[:10].upper()}"
 
     parquet_path = f"{PARQUET_DIR}/{dataset_id}.parquet"
@@ -716,10 +725,12 @@ def _plan(
     # a daily artifact is a native-cadence read (no aggregation to label) and keeps the
     # store's own contract volume.
     volume_semantics = (
-        "real_contracts"
-        if requirement.asset_class == "crypto_perps" or requirement.frequency == "1d"
+        "provider_quote_units" if requirement.instrument_semantics == "spot_metal_proxy" and requirement.frequency == "1d"
+        else "real_contracts" if requirement.asset_class == "crypto_perps" or requirement.frequency == "1d"
         else "tick_count_proxy"
     )
+    resampling_enabled = resampling or requirement.frequency != "1d"
+    minimum_sub_bars = required_sub_bars if resampling_enabled else None
 
     rules = policy.rules_for(requirement.asset_class, requirement.frequency)
     retain_flat_zeros = all(
@@ -745,7 +756,7 @@ def _plan(
         "time_contract": {
             "timezone": "UTC",
             "bar_timestamp_semantics": "open_left_closed_left",
-            "session_calendar": SESSION_CALENDAR[requirement.asset_class],
+            "session_calendar": SESSION_CALENDAR["metals" if requirement.instrument_semantics == "spot_metal_proxy" else requirement.asset_class],
             "daily_roll_anchor": None,
         },
         "source": {
@@ -769,8 +780,9 @@ def _plan(
         "resampling": {
             # Every intraday artifact is the product of the same left-closed aggregation,
             # including the identity 1m bin; a daily artifact is read natively.
-            "enabled": resampling or requirement.frequency != "1d",
-            "require_min_sub_bars": required_sub_bars if requirement.frequency != "1d" else None,
+            "enabled": resampling_enabled,
+            "require_min_sub_bars": minimum_sub_bars,
+            **({"source_frequency": source_frequency} if resampling and (requirement.source_frequency is not None or requirement.frequency == "12h") else {}),
         },
         "quality_gate": {
             "max_abs_bar_return": MAX_ABS_BAR_RETURN_BY_DOMAIN.get(
@@ -901,12 +913,12 @@ def _plan(
             "input_files": [path.as_posix() for path in input_paths],
         },
         "resampling": {
-            "enabled": requirement.frequency != "1d",
+            "enabled": resampling_enabled,
             "source_frequency": source_frequency,
             "target_frequency": requirement.frequency,
             "closed": "left",
             "label": "left",
-            "min_sub_bars": required_sub_bars if requirement.frequency != "1d" else None,
+            "min_sub_bars": minimum_sub_bars,
         },
         "mechanics": dict(MECHANICS),
         "bars_per_year": contract.bars_per_year,
@@ -1143,6 +1155,260 @@ def _sandbox_factory(plan: _Plan) -> Any:
     return factory
 
 
+def _prepare_plan(
+    requirement: DataRequirement | Mapping[str, Any] | str | Path,
+    *,
+    root: Path,
+    lake_root: Path | str | None,
+    overrides: Mapping[str, Any] | None,
+    report: ResolutionReport | None,
+    allow_superset: bool,
+    training_only: bool = False,
+) -> _Plan:
+    req = load_requirement(requirement)
+    _refuse_overrides(overrides)
+
+    resolved = resolve_data_requirement(
+        req, repo_root=root, lake_root=lake_root, allow_superset=allow_superset
+    )
+    if report is not None:
+        old, new = report.to_dict(), resolved.to_dict()
+        # Compare the selected subject and policy, not a globally changing
+        # catalog/readiness observation, for committed-generation reports.
+        if (old["available_symbols"] and all(
+                old["lake"].get("symbols", {}).get(s, {}).get("generation")
+                for s in old["available_symbols"])):
+            old["lake"] = {**old["lake"], "catalog_identity": None}
+            new["lake"] = {**new["lake"], "catalog_identity": None}
+        if old != new:
+            raise CompileRefused("resolution report changed; resolve again against current producer evidence")
+    if resolved.decision == DECISION_FAIL_CLOSED:
+        raise CompileGap(resolved)
+    if resolved.decision == DECISION_REUSE_SIGNED:
+        raise CompileNotRequired(resolved)
+    if resolved.decision != DECISION_COMPILE_REQUIRED:  # pragma: no cover - defensive
+        raise CompileRefused(f"unknown resolver decision {resolved.decision!r}")
+    if resolved.requirement != req:  # pragma: no cover - defensive
+        raise CompileRefused("the resolution report describes a different requirement")
+
+    venue = _trusted_policy(root, resolved)
+    if not all(resolved.lake.get("symbols", {}).get(symbol, {}).get("generation")
+               for symbol in resolved.available_symbols):
+        raise CompileRefused("new compilation requires committed producer generations; legacy mutable sources are diagnostic only")
+    return _plan(req, resolved, venue, root, training_only=training_only)
+
+
+
+def _guard_plan_frame(plan: _Plan, frame: Any) -> None:
+    """No input row at or after the fence may influence any emitted bar."""
+    if frame.is_empty():
+        return
+    offending = int((frame["timestamp"] >= plan.fence).sum())
+    if offending:
+        raise CompileFenceError(
+            f"{offending} raw input rows are at or after the holdout fence "
+            f"{plan.fence.isoformat()}; a compile refuses rather than truncating them"
+        )
+    if plan.spec.quality_gate.allow_zero_volume:
+        nonflat = (frame["volume"] == 0) & (
+            (frame["open"] != frame["high"]) | (frame["low"] != frame["high"])
+            | (frame["close"] != frame["high"])
+        )
+        if int(nonflat.sum()):
+            raise CompileRefused(
+                f"{int(nonflat.sum())} non-flat zero-volume observations; "
+                "the exact-generation policy permits flat observations only"
+            )
+
+
+
+def read_training_auxiliary(
+    *,
+    repo_root: Path | str,
+    lake_root: Path | str,
+    symbol: str,
+    provider: str,
+    data_kind: str,
+    frequency: str,
+    instrument_semantics: str,
+    start: datetime,
+    end: datetime,
+    parquet_reader: Any,
+    price_type: str | None = None,
+    catalog_identity: str | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Read an exact auxiliary generation inside the authenticated training fence.
+
+    No mutable store, cross-venue substitution, partial raw partition or missing
+    partition period is allowed. This is a read-only diagnostic seam, not an
+    execution-contract approval or a promise of publication-time availability.
+    """
+    import polars as pl
+
+    try:
+        policy = load_venue_policy(Path(repo_root))
+    except VenuePolicyError as exc:
+        raise CompileRefused(f"cannot authenticate auxiliary training fence: {exc}") from exc
+    if (start.utcoffset() is None or end.utcoffset() is None
+            or not policy.train_start <= start < end <= policy.val_start):
+        raise CompileFenceError("auxiliary window lies outside authenticated training bounds")
+    bound = resolve_auxiliary_generation(
+        lake_root, symbol=symbol, provider=provider, data_kind=data_kind,
+        frequency=frequency, instrument_semantics=instrument_semantics, price_type=price_type,
+        window_start=start, window_end=end,
+    )
+    if bound["status"] != "generation_bound":
+        raise CompileRefused(f"{symbol}/{data_kind}: {bound}")
+    if catalog_identity is not None and bound["catalog_identity"] != catalog_identity:
+        raise CompileRefused("catalog changed during auxiliary binding; re-resolve")
+    generation = bound["generation"]
+    periods = []
+    digests = {}
+    for leaf in generation["partitions"]:
+        path = generation_leaf_path(bound["dataset_key"], generation, leaf)
+        values = {}
+        for part in PurePosixPath(leaf["path"]).parts[:-1]:
+            name, sep, value = part.partition("=")
+            if sep and name in {"year", "month", "day"}:
+                if name in values:
+                    raise CompileFenceError(f"ambiguous auxiliary partition: {path}")
+                values[name] = int(value)
+            elif sep and name == "symbol" and value != symbol:
+                raise CompileRefused(f"auxiliary symbol mismatch: {path}")
+        bounds = _partition_bounds(values)
+        if bounds is None:
+            raise CompileFenceError(f"auxiliary partition has no usable bounds: {path}")
+        lo, hi = bounds
+        if start <= lo and hi <= end:
+            periods.append((lo, hi, path))
+            digests[path.as_posix()] = leaf["sha256"]
+    # Check the complete partition plan BEFORE any byte is read. A month that
+    # straddles validation or an uncovered period is never clipped or filled.
+    cursor = start
+    for lo, hi, _ in sorted(periods):
+        if lo != cursor:
+            raise CompileFenceError(f"auxiliary coverage gap or overlap at {cursor.isoformat()}")
+        cursor = hi
+    if cursor != end:
+        raise CompileFenceError(f"auxiliary coverage ends at {cursor.isoformat()}, not {end.isoformat()}")
+    fs = LocalRawFileSystem(Path(lake_root), expected_digests=digests)
+    frames, raw = [], []
+    for lo, hi, path in sorted(periods):
+        payload = fs.read_bytes(path)
+        frame = parquet_reader(payload)
+        timestamp_type = frame.schema.get("timestamp")
+        if not isinstance(timestamp_type, pl.Datetime) or timestamp_type.time_zone != "UTC":
+            raise CompileRefused(f"{path}: auxiliary timestamps must be UTC")
+        column = "symbol" if "symbol" in frame.columns else "asset"
+        if (column not in frame.columns or frame.is_empty() or frame[column].null_count()
+                or frame[column].unique().to_list() != [symbol]
+                or frame["timestamp"].null_count()
+                or frame.filter((pl.col("timestamp") < lo) | (pl.col("timestamp") >= hi)).height):
+            raise CompileRefused(f"{path}: auxiliary row identity or partition fence mismatch")
+        if column == "symbol":
+            if "asset" in frame.columns:
+                raise CompileRefused(f"{path}: ambiguous auxiliary symbol identity")
+            frame = frame.rename({"symbol": "asset"})
+        frames.append(frame)
+        raw.append((path.as_posix(), payload))
+    result = pl.concat(frames, how="vertical").sort("timestamp")
+    if result["timestamp"].is_duplicated().any():
+        raise CompileRefused(f"{symbol}/{data_kind}: duplicate timestamps")
+    merkle, records = merkle_sha256(raw)
+    return result, {"dataset_key": bound["dataset_key"], "generation_identity": generation["generation_identity"],
+                    "catalog_identity": bound["catalog_identity"], "policy_sha256": policy.sha256,
+                    "window_start": start.isoformat(), "window_end": end.isoformat(),
+                    "rows": result.height, "raw_inputs_merkle_sha256": merkle,
+                    "raw_inputs": [record.to_dict() for record in records]}
+
+
+def _diagnose_training_funding(req: DataRequirement, *, root: Path,
+                               lake_root: Path | str | None, parquet_reader: Any) -> None:
+    """Prove the exact source blocker without publishing an OHLCV substitute."""
+    price = req.model_copy(update={"price_basis": "ohlcv"})
+    report = resolve_data_requirement(price, repo_root=root, lake_root=lake_root)
+    policy = _trusted_policy(root, report)
+    start, end = _window(req, policy, training_only=True)
+    lake = report.lake
+    for symbol in req.ordered_symbols:
+        member = lake.get("symbols", {}).get(symbol, {})
+        if not member.get("generation") or not member.get("provider"):
+            raise CompileRefused(f"{symbol}: no exact committed price venue for funding")
+        events, evidence = read_training_auxiliary(
+            repo_root=root, lake_root=lake["root"], symbol=symbol, provider=member["provider"],
+            data_kind="funding_events", frequency="funding", instrument_semantics="perpetual",
+            start=start, end=end, parquet_reader=parquet_reader, catalog_identity=lake["catalog_identity"],
+        )
+        required = {"funding_rate", "funding_interval_hours", "mark_price"}
+        if not required <= set(events.columns):
+            raise CompileRefused(f"{symbol}: missing settlement fields {sorted(required - set(events.columns))}")
+        missing = events["mark_price"].null_count()
+        if missing:
+            raise CompileRefused(f"{symbol}: {missing}/{events.height} exact settlement marks missing; "
+                                 f"generation={evidence['generation_identity']}; "
+                                 f"raw_inputs_merkle_sha256={evidence['raw_inputs_merkle_sha256']}")
+    # The legacy executable funding column encodes rolling rates, not exact
+    # cashflows. A data-source check cannot approve that different contract.
+    raise CompileRefused("exact funding source bound; executable settlement-event contract still requires qualification")
+
+
+def verify_training_requirement(
+    requirement: DataRequirement | Mapping[str, Any] | str | Path,
+    *,
+    repo_root: Path | str = ".",
+    parquet_reader: Any,
+    lake_root: Path | str | None = None,
+    overrides: Mapping[str, Any] | None = None,
+    report: ResolutionReport | None = None,
+    allow_superset: bool = False,
+) -> dict[str, Any]:
+    """Run the native compiler's planning, digest checks and quality gate on train only.
+
+    The authenticated val_start is a stricter read fence, never a policy override.
+    No sandbox contract, promotable artifact, registry row or validation/holdout
+    bytes are produced or read. The scratch Parquet is removed after verification.
+    """
+    req = load_requirement(requirement)
+    try:
+        plan = _prepare_plan(req, root=Path(repo_root), lake_root=lake_root,
+                             overrides=overrides, report=report, allow_superset=allow_superset,
+                             training_only=True)
+    except CompileGap as exc:
+        if (req.asset_class == "crypto_perps" and req.price_basis == "ohlcv_funding"
+                and not req.all_in_family and exc.report.reason == "incompatible_price_basis"):
+            _diagnose_training_funding(req, root=Path(repo_root), lake_root=lake_root,
+                                       parquet_reader=parquet_reader)
+        raise
+    evidence = {
+        "verification_only": True,
+        "qualification_eligible": False,
+        "policy_sha256": plan.policy.sha256,
+        "train_cutoff": plan.fence.isoformat(),
+        "requirement": plan.requirement.canonical_payload(),
+        "generations": plan.sandbox_block["lake"]["acceptance"],
+        "resampling": plan.sandbox_block["resampling"],
+    }
+    with tempfile.TemporaryDirectory(prefix="ql-trainproof-") as scratch:
+        outcome = build_dataset(
+            plan.spec,
+            repo_root=scratch,
+            dataset_dir="evidence",
+            manifest_dir="evidence",
+            fs=LocalRawFileSystem(plan.lake_root, expected_digests=plan.input_digests),
+            parquet_reader=parquet_reader,
+            frame_guard=lambda frame: _guard_plan_frame(plan, frame),
+            manifest_extra={"training_verification": evidence},
+        )
+        if (_parse_ts(outcome.first_bar) < plan.window_start
+                or _parse_ts(outcome.last_bar) + _interval(plan.requirement.frequency) > plan.fence):
+            raise CompileFenceError("training verification output crosses its authenticated fence")
+        payload = (Path(scratch) / outcome.dataset_path).read_bytes()
+        if hashlib.sha256(payload).hexdigest() != outcome.parquet_sha256:
+            raise CompileRefused("training verification output digest mismatch")
+        return {**evidence, "compiled": True, "scratch_only": True,
+                "output_bytes": len(payload), "receipt": outcome.to_dict()}
+
+
 def compile_data_requirement(
     requirement: DataRequirement | Mapping[str, Any] | str | Path,
     *,
@@ -1174,37 +1440,9 @@ def compile_data_requirement(
         CompileWriteOnce: the artifact exists with different evidence.
     """
     root = Path(repo_root)
-    req = load_requirement(requirement)
-    _refuse_overrides(overrides)
-
-    resolved = resolve_data_requirement(
-        req, repo_root=root, lake_root=lake_root, allow_superset=allow_superset
-    )
-    if report is not None:
-        old, new = report.to_dict(), resolved.to_dict()
-        # Compare the selected subject and policy, not a globally changing
-        # catalog/readiness observation, for committed-generation reports.
-        if (old["available_symbols"] and all(
-                old["lake"].get("symbols", {}).get(s, {}).get("generation")
-                for s in old["available_symbols"])):
-            old["lake"] = {**old["lake"], "catalog_identity": None}
-            new["lake"] = {**new["lake"], "catalog_identity": None}
-        if old != new:
-            raise CompileRefused("resolution report changed; resolve again against current producer evidence")
-    if resolved.decision == DECISION_FAIL_CLOSED:
-        raise CompileGap(resolved)
-    if resolved.decision == DECISION_REUSE_SIGNED:
-        raise CompileNotRequired(resolved)
-    if resolved.decision != DECISION_COMPILE_REQUIRED:  # pragma: no cover - defensive
-        raise CompileRefused(f"unknown resolver decision {resolved.decision!r}")
-    if resolved.requirement != req:  # pragma: no cover - defensive
-        raise CompileRefused("the resolution report describes a different requirement")
-
-    venue = _trusted_policy(root, resolved)
-    if not all(resolved.lake.get("symbols", {}).get(symbol, {}).get("generation")
-               for symbol in resolved.available_symbols):
-        raise CompileRefused("new compilation requires committed producer generations; legacy mutable sources are diagnostic only")
-    plan = _plan(req, resolved, venue, root)
+    plan = _prepare_plan(requirement, root=root, lake_root=lake_root, overrides=overrides,
+                         report=report, allow_superset=allow_superset)
+    req = plan.requirement
 
     existing = _existing_artifact(root, plan)
     if existing is not None:
@@ -1214,26 +1452,6 @@ def compile_data_requirement(
     if not readme.exists():
         _create_exclusive(readme, _readme_text().encode("utf-8"))
 
-    def guard(frame: Any) -> None:
-        """No input row at or after the fence may influence any emitted bar."""
-        if frame.is_empty():
-            return
-        offending = int((frame["timestamp"] >= plan.fence).sum())
-        if offending:
-            raise CompileFenceError(
-                f"{offending} raw input rows are at or after the holdout fence "
-                f"{plan.fence.isoformat()}; a compile refuses rather than truncating them"
-            )
-        if plan.spec.quality_gate.allow_zero_volume:
-            nonflat = (frame["volume"] == 0) & (
-                (frame["open"] != frame["high"]) | (frame["low"] != frame["high"])
-                | (frame["close"] != frame["high"])
-            )
-            if int(nonflat.sum()):
-                raise CompileRefused(
-                    f"{int(nonflat.sum())} non-flat zero-volume observations; "
-                    "the exact-generation policy permits flat observations only"
-                )
 
     outcome = build_dataset(
         plan.spec,
@@ -1242,7 +1460,7 @@ def compile_data_requirement(
         manifest_dir=SANDBOX_MANIFEST_DIR,
         fs=LocalRawFileSystem(plan.lake_root, expected_digests=plan.input_digests),
         parquet_reader=parquet_reader,
-        frame_guard=guard,
+        frame_guard=lambda frame: _guard_plan_frame(plan, frame),
         manifest_extra_factory=_sandbox_factory(plan),
         # The evaluator resolves a dataset manifest by contract id, so the artifact publishes
         # its manifest under the sandbox contract's id rather than the dataset id.

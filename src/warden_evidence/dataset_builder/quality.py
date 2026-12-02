@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import polars as pl
@@ -27,6 +27,7 @@ from ml4t.data.validation.rules import ValidationRulePresets
 
 from warden_evidence.dataset_builder.spec import (
     CANONICAL_SOURCE_COLUMNS,
+    FREQUENCY_SECONDS,
     AnomalyFilter,
     DatasetSpec,
     SessionAnchor,
@@ -143,6 +144,12 @@ def _shape(raw: pl.DataFrame, spec: DatasetSpec) -> tuple[pl.DataFrame, dict[str
     if negative_volume.height:
         raise QualityGateError(f"{negative_volume.height} rows have negative volume")
 
+    source_frequency = spec.resampling.source_frequency
+    if source_frequency is not None:
+        source_step_us = FREQUENCY_SECONDS[source_frequency] * 1_000_000
+        off_grid = frame.filter(pl.col("timestamp").dt.epoch("us") % source_step_us != 0)
+        if off_grid.height:
+            raise QualityGateError(f"{off_grid.height} rows are off the {source_frequency} source grid")
     duplicate = frame.group_by(["timestamp", "asset"]).len().filter(pl.col("len") > 1)
     if duplicate.height:
         raise QualityGateError(
@@ -622,7 +629,8 @@ def _coverage(
         expected_stamps = _expected_sessions(spec, start, end)
         expected = len(expected_stamps)
     else:
-        step = spec.bar_duration()
+        source_frequency = spec.resampling.source_frequency if stage == 'source' else None
+        step = timedelta(seconds=FREQUENCY_SECONDS[source_frequency]) if source_frequency else spec.bar_duration()
         expected = int((end - start) / step)
         expected_stamps = [start + step * index for index in range(expected)]
     if expected <= 0:
@@ -708,7 +716,7 @@ def run_quality_gate(
     alignment = _grid_alignment(frame, spec)
     fence = _fence(frame, spec, window_role)
     output_coverage = _coverage(
-        frame, spec, stage="output", enforce=False, role=window_role
+        frame, spec, stage="output", enforce=spec.resampling.source_frequency is not None, role=window_role
     )
 
     dropped_filters = sum(item["dropped"] for item in filters)

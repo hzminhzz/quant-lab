@@ -756,7 +756,8 @@ class Ml4tLakeAdapter:
 
         merkle, records = merkle_sha256(read_blobs)
         combined = pl.concat(frames, how="vertical") if len(frames) > 1 else frames[0]
-        combined = combined.unique(subset=["timestamp", "asset"], keep="last").sort("timestamp", "asset")
+        # The quality gate rejects duplicate source keys. Do not silently erase evidence.
+        combined = combined.sort("timestamp", "asset")
         audit = self._read_catalog_audit(sorted(set(store_names))) if store_names else {}
         return RawBundle(
             adapter=self.name,

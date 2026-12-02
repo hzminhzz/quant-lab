@@ -16,6 +16,8 @@ Current scope and receipts remain authoritative across sessions.
 
 ## Quick-Start Data & Compute Contract
 
+Apply [discovery first](docs/BLOCKER-RECOVERY.md#discovery-first) before requesting new data. Start with the smallest eligible falsification contract; if unavailable, prepare a prospectively frozen proxy or defer that thesis and continue eligible work.
+
 For native appliance data resolution and compilation on this VPS, bind the producer-owned store with `ML4T_DATA_STORE=/home/quant/dev/quant/ml4t-data/.data/store`. The runtime checkout is not adjacent to the producer repository; a missing binding can otherwise produce a misleading `lake_unavailable` refusal. Never substitute a staging or uncommitted store silently.
 
 1. **Discover open datasets & policy admission in one command:** `uv run --frozen warden data catalog --open --json` (check `capability: "TIER2_ADMITTED"`, `tier2_ready: true`, `selection_group_id`, `price_basis`, `assets`, and `blocking_reasons`). Never assume legacy contracts from old notes work; resolve any specific target via `uv run --frozen warden data catalog --resolve <market|contract_id> --json` (use its returned `price_basis` and `assets` directly when populating `data_requirement` in `plan.yaml`).

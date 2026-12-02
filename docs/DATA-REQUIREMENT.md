@@ -20,6 +20,8 @@ execution_mode: NEXT_BAR
 uv run warden resolve-data --requirement requirement.yaml --json
 ```
 
+Choose the smallest prospectively justified requirement using the [discovery-first rule](BLOCKER-RECOVERY.md#discovery-first). A refusal is evidence about this requirement, not an instruction to rebuild the lake. A distinct proxy or reduced scope must be frozen and accounted for under the existing governance.
+
 ## What the resolver answers
 
 | decision | meaning | exit |

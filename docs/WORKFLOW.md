@@ -52,6 +52,8 @@ A declared budget is a ceiling; the workflow may terminate at its first decisive
 
 ## 1. Inspect integrity and resolve the data requirement
 
+Follow [discovery first](BLOCKER-RECOVERY.md#discovery-first) before choosing the prospective requirement or expanding data acquisition. The next scientific decision determines sufficient fidelity; producer-wide completeness does not.
+
 Current read interfaces include:
 
 ```bash

@@ -25,6 +25,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from argparse import Namespace
 from types import SimpleNamespace
 
 import numpy as np
@@ -352,6 +353,7 @@ def test_holdout_prefixes_verified_exploratory_warmup_and_covers_every_holdout_b
 
     # Both sides of the prefix are digest-verified: identical to a direct verification.
     assert market.market_eligible is True
+    assert market.resolution is not None
     assert market.resolution.provenance == "verified_market"
     explicit = resolve_dataset(fixture.contract, fixture.repo, role="holdout")
     assert explicit.eligible_market is True and explicit.sha256 == fixture.hold_sha
@@ -560,11 +562,11 @@ def test_all_four_callers_load_market_data_only_through_the_gateway(
                               allow_legacy_replay=True)
 
     # verify
-    assert cli.cmd_verify(SimpleNamespace(spec_yaml=str(fixture.spec), json=True), runner) == 0
+    assert cli.cmd_verify(Namespace(spec_yaml=str(fixture.spec), json=True), runner) == 0
     # screen
-    cli.cmd_screen(SimpleNamespace(spec_yaml=str(fixture.spec), json=True), runner)
+    cli.cmd_screen(Namespace(spec_yaml=str(fixture.spec), json=True), runner)
     # backtest
-    cli.cmd_backtest(SimpleNamespace(spec_yaml=str(fixture.spec), json=False), runner)
+    cli.cmd_backtest(Namespace(spec_yaml=str(fixture.spec), json=False), runner)
     # qualify (fixture override, never a production holdout)
     from warden.codeid import code_closure
     from warden.contracts import ExperimentResult
@@ -611,8 +613,8 @@ def test_callers_receive_identical_normalised_market_panels(pre_rg05_policy, tmp
     runner = ExperimentRunner(registry=fixture.registry, repo_root=fixture.repo,
                               allow_legacy_replay=True)
 
-    assert cli.cmd_verify(SimpleNamespace(spec_yaml=str(fixture.spec), json=True), runner) == 0
-    cli.cmd_screen(SimpleNamespace(spec_yaml=str(fixture.spec), json=True), runner)
+    assert cli.cmd_verify(Namespace(spec_yaml=str(fixture.spec), json=True), runner) == 0
+    cli.cmd_screen(Namespace(spec_yaml=str(fixture.spec), json=True), runner)
     capsys.readouterr()
 
     panels = recorder.panels

@@ -252,7 +252,7 @@ class Appliance:
                 rows = conn.execute(
                     "SELECT sequence,kind,subject,payload,created_at FROM lifecycle_events "
                     "WHERE sequence>? ORDER BY sequence LIMIT ?", (after, limit)).fetchall()
-        events = []
+        events: list[dict] = []
         for sequence, kind, subject, raw, created_at in rows:
             payload = json.loads(raw)
             event = {"sequence": sequence, "kind": kind[:80], "subject": subject[:100],
@@ -550,7 +550,10 @@ class Appliance:
                 from warden_ops.readonly import open_readonly
                 from warden_ops.jobs import _HELD
 
-                view = open_readonly(self.db).read_control_snapshot(limit=1)
+                registry = open_readonly(self.db)
+                if registry is None:
+                    raise ValueError("writer transition requires an existing readable ledger")
+                view = registry.read_control_snapshot(limit=1)
                 if any(state in _HELD and count for state, count in
                        (view.get("job_states") or {}).items()):
                     raise MutationBusy("operational jobs still hold resources; resolve before transition")

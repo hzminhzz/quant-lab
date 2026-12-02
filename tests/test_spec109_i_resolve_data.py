@@ -146,17 +146,9 @@ def _install_contract(
     parquet.parent.mkdir(parents=True, exist_ok=True)
     _frame(assets, first_bar, bars).write_parquet(parquet)
     digest = hashlib.sha256(parquet.read_bytes()).hexdigest()
-    contract = EvaluationContract(
-        **{
-            **{
-                name: getattr(contract, name)
-                for name in contract.__dataclass_fields__
-                if name != "policy"
-            },
-            "data_snapshot_sha256": digest,
-            "policy": contract.policy,
-        }
-    )
+    from dataclasses import replace
+
+    contract = replace(contract, data_snapshot_sha256=digest)
     (repo / "contracts").mkdir(parents=True, exist_ok=True)
     (repo / "contracts" / f"{contract.contract_id.lower()}.yaml").write_text(
         yaml.safe_dump(contract.to_dict()), encoding="utf-8"
@@ -320,7 +312,7 @@ def _requirement(**overrides) -> DataRequirement:
         "execution_mode": "NEXT_BAR",
     }
     base.update(overrides)
-    return DataRequirement(**base)
+    return DataRequirement.model_validate(base)
 
 
 def _fx_lake(root: Path, *, symbols=("EURUSD", "GBPUSD", "USDJPY"), cadence="minute", start="2020-06-01 00:00:00+00:00") -> Path:
@@ -370,7 +362,7 @@ def test_a_requirement_carries_exactly_the_declared_fields() -> None:
         "execution_mode",
     }
     with pytest.raises(ValidationError):
-        requirement.all_in_family = True
+        requirement.all_in_family = True  # ty: ignore[invalid-assignment] — deliberate frozen-model violation
 
 
 def test_native_hourly_source_is_explicit_and_preserves_old_identity() -> None:
@@ -409,7 +401,7 @@ def test_a_requirement_refuses_a_key_an_agent_may_not_set(policy_key: dict) -> N
         **policy_key,
     }
     with pytest.raises(ValidationError) as caught:
-        DataRequirement(**document)
+        DataRequirement.model_validate(document)
     # The refusal names the key: an ignored key would be a silent policy override.
     assert next(iter(policy_key)) in str(caught.value)
 

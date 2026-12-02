@@ -203,9 +203,11 @@ def test_v2_outlier_guards_frequency_and_scale_invariance() -> None:
     outlier_2p5[-4:] = 0.0100
     steady = np.array([0.0005 + (1e-4 if i % 2 == 0 else -1e-4) for i in range(200)], dtype=float)
 
-    assert compute_winsor_sharpe(outlier_2p5) <= 0.0
+    outlier_sharpe = compute_winsor_sharpe(outlier_2p5)
+    steady_sharpe = compute_winsor_sharpe(steady)
+    assert outlier_sharpe is not None and outlier_sharpe <= 0.0
     assert compute_top5_gp_share(outlier) > 0.55
-    assert compute_winsor_sharpe(steady) > 0.0
+    assert steady_sharpe is not None and steady_sharpe > 0.0
     assert compute_top5_gp_share(steady) <= 0.55
 
     base_steady = compute_winsor_sharpe(steady)

@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import json
 import shutil
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -989,7 +990,7 @@ def test_a_caller_supplied_policy_object_is_not_a_compile_input(tmp_path) -> Non
             repo_root=repo,
             lake_root=lake,
             parquet_reader=read_parquet_bytes,
-            policy=forged,
+            policy=forged,  # ty: ignore[unknown-argument] — forbidden policy injection must raise
         )
     assert "policy" in str(caught.value)
     assert not (repo / "contracts").exists() and not (repo / "data").exists()
@@ -1131,7 +1132,9 @@ def test_the_artifact_contract_names_every_field_promotion_must_validate() -> No
 # ---------------------------------------------------------------------------
 
 
-def _cli(capsys) -> tuple[int, dict | None, str]:
+def _cli(capsys: pytest.CaptureFixture[str]) -> tuple[
+    Callable[[list[str] | None], int], pytest.CaptureFixture[str]
+]:
     from warden.cli import main as cli_main  # local: the module under test
 
     return cli_main, capsys

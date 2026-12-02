@@ -7,10 +7,11 @@ import os
 import sqlite3
 import tempfile
 import time
+from collections.abc import Buffer
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import TypedDict
+from typing import SupportsFloat, SupportsIndex, TypedDict
 
 import numpy as np
 
@@ -441,10 +442,10 @@ _PARENT_DAILY_KEYS = ("sr_2x_daily", "sr_delay1_daily", "max_drawdown_pct")
 
 def _finite_float(value: object) -> float | None:
     """``float(value)`` when finite, else ``None`` (absent and NaN are both unusable)."""
-    if value is None:
+    if not isinstance(value, (str, Buffer, SupportsFloat, SupportsIndex)):
         return None
     try:
-        num = float(value)  # type: ignore[arg-type]
+        num = float(value)
     except (TypeError, ValueError):
         return None
     return num if math.isfinite(num) else None
@@ -1598,7 +1599,7 @@ class ResearchRegistry:
             return rows[0][0], tuple(rows[0][1:])
         return key, None
 
-    def _screen_status(self, conn, hypothesis_id, contract_id, strategy_module, parameters) -> dict:
+    def _screen_status(self, conn, hypothesis_id, contract_id, strategy_module, parameters) -> ScreenStatusView:
         key, row = self._screen_receipt_for_spec(
             conn, hypothesis_id, contract_id, strategy_module, parameters)
         attempt = conn.execute(
@@ -1611,7 +1612,7 @@ class ResearchRegistry:
                 "outcome": attempt[0] if attempt else None, "data_sha256": row[2] if row else "",
                 "retry_allowed": state == "UNSEEN"}
 
-    def screen_status(self, hypothesis_id, contract_id, strategy_module, parameters) -> dict:
+    def screen_status(self, hypothesis_id, contract_id, strategy_module, parameters) -> ScreenStatusView:
         with self._connect() as conn:
             return self._screen_status(
                 conn, hypothesis_id, contract_id, strategy_module, parameters)
@@ -1656,7 +1657,7 @@ class ResearchRegistry:
                 "data_sha256": row[2] or "", "eligible": state == "FINALIZED",
                 "retry_allowed": state == "UNSEEN"}
 
-    def spec_status(self, hypothesis_id, contract_id, strategy_module, parameters) -> dict:
+    def spec_status(self, hypothesis_id, contract_id, strategy_module, parameters) -> SpecStatusView:
         """Project the lifecycle and reconcile the original trial artifact before advancement."""
         return self._spec_status(
             hypothesis_id, contract_id, strategy_module, parameters, verify_artifacts=True)
@@ -1672,7 +1673,7 @@ class ResearchRegistry:
             hypothesis_id, contract_id, strategy_module, parameters, verify_artifacts=False)
 
     def _spec_status(self, hypothesis_id, contract_id, strategy_module, parameters, *,
-                     verify_artifacts: bool) -> dict:
+                     verify_artifacts: bool) -> SpecStatusView:
         module = normalise_module(strategy_module)
         config_hash = hashlib.sha256(canonical_json(parameters or {}).encode()).hexdigest()[:12]
         with self._connect() as conn:
@@ -1701,7 +1702,7 @@ class ResearchRegistry:
                 (trial[0],),
             ).fetchone() if trial else None
             closure = terminal.read(conn, hypothesis_id)
-        base = {
+        base: SpecStatusView = {
             "hypothesis_registered": hyp is not None,
             "hypothesis_status": hyp[0] if hyp else None,
             "hypothesis_trials_used": int(hyp[1]) if hyp else 0,
@@ -1727,7 +1728,7 @@ class ResearchRegistry:
             }
             base["receipt_state"] = receipt["state"]
             if receipt["state"] != "FINALIZED" or verdict == "FAILED":
-                result = {**base, "state": "REQUIRES_RECONCILIATION",
+                result: SpecStatusView = {**base, "state": "REQUIRES_RECONCILIATION",
                           "reason": receipt["reason"] or f"trial {verdict}", "run_id": run_id}
                 if not verify_artifacts:
                     result["verdict"] = verdict

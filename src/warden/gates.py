@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -857,7 +857,7 @@ def apply_causal_meta_overlay(
     realized_returns: Sequence[float] | np.ndarray,
     meta_probability: Sequence[float] | np.ndarray,
     *,
-    method: str = "sigmoid",
+    method: Literal["linear", "sigmoid", "discrete"] = "sigmoid",
     scale: float = 5.0,
     threshold: float = 0.5,
 ) -> dict[str, np.ndarray]:

@@ -91,14 +91,17 @@ class Prepare(StrictModel):
     resources: Resources = Field(default_factory=Resources)
 
 
-class Act(StrictModel):
+class PlannedRequest(StrictModel):
     schema_version: Literal[1]
-    operation: Literal["act"]
     request_id: Identifier
     plan: ActionPlan
 
 
-class Enqueue(Act):
+class Act(PlannedRequest):
+    operation: Literal["act"]
+
+
+class Enqueue(PlannedRequest):
     operation: Literal["enqueue"]
     objective: str = Field(min_length=1, max_length=1000)
 

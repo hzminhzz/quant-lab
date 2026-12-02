@@ -182,6 +182,8 @@ def _calibrate_dsr_pbo_ras(
                 delta=0.05,
                 return_result=True,
             )
+            if isinstance(ras_res, np.ndarray):
+                raise TypeError("RAS return_result=True must return diagnostic evidence")
             ras_diagnostics.append(
                 {
                     "contract_id": cid,

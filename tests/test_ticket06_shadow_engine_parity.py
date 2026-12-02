@@ -1033,8 +1033,9 @@ def test_lifecycle_adapter_replays_delayed_aligned_triples() -> None:
         def submit_order(self, *args, **kwargs):
             raise AssertionError("no orders are submitted in this test")
 
+    recorder = _Recorder()
     adapter = _LifecycleStrategyAdapter(
-        _Recorder(), submit_from_ts=None, extra_delay=1
+        recorder, submit_from_ts=None, extra_delay=1
     )
     start = datetime(2025, 1, 1, tzinfo=UTC)
     stamps = [start + timedelta(hours=i) for i in range(4)]
@@ -1046,7 +1047,8 @@ def test_lifecycle_adapter_replays_delayed_aligned_triples() -> None:
         context["tag"] = i
         adapter.on_data(stamp, pooled, context, _Broker())
 
-    assert adapter._inner.seen == [
+    assert adapter._inner is recorder
+    assert recorder.seen == [
         (stamps[0], 100.0, 0),
         (stamps[1], 101.0, 1),
         (stamps[2], 102.0, 2),

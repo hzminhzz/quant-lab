@@ -12,16 +12,28 @@ import json
 import os
 import re
 import subprocess
+import sqlite3
+from contextlib import AbstractContextManager
 import sys
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from warden.audit import AUDIT_LOG
 from warden.audit import fingerprint as audit_fingerprint
 
-if TYPE_CHECKING:
-    from warden.runner import ExperimentRunner
+class CheckpointContext(Protocol):
+    @property
+    def repo_root(self) -> Path: ...
+
+
+class CheckpointRegistry(Protocol):
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]: ...
+
+
+class ReplayContext(CheckpointContext, Protocol):
+    @property
+    def registry(self) -> CheckpointRegistry: ...
 
 STATE_FILE = Path(".workspace") / "state" / "current.json"
 HISTORY_FILE = Path(".workspace") / "state" / "history.jsonl"
@@ -90,7 +102,7 @@ def _checkpoint_id(state: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def cmd_handoff(args: argparse.Namespace, runner: ExperimentRunner) -> int:
+def cmd_handoff(args: argparse.Namespace, runner: CheckpointContext) -> int:
     state = _build_state(runner.repo_root, args.ticket, args.notes,
                          getattr(getattr(runner, "registry", None), "db_path", None))
     state["checkpoint_id"] = _checkpoint_id(state)
@@ -139,7 +151,7 @@ def _legacy_trace(text: str) -> list[dict]:
     return entries
 
 
-def _replay(entries: list[dict], runner: ExperimentRunner) -> bool:
+def _replay(entries: list[dict], runner: ReplayContext) -> bool:
     """Re-execute typed trace ops. SQL text is never executed, so writefile() is unreachable."""
     from warden.cli import WORKTREE_OK, check_worktree
     drift = False
@@ -171,7 +183,7 @@ def _replay(entries: list[dict], runner: ExperimentRunner) -> bool:
     return drift
 
 
-def cmd_continue(args: argparse.Namespace, runner: ExperimentRunner) -> int:
+def cmd_continue(args: argparse.Namespace, runner: ReplayContext) -> int:
     from warden.cli import envelope
     if args.transition_path:
         target = Path(args.transition_path)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from itertools import pairwise
 from typing import Any, Protocol
 
@@ -19,7 +20,7 @@ class CrossAssetLeakageError(ValueError): pass
 
 
 class FeaturePipelineProtocol(Protocol):
-    def compute(self, bars_df: pl.LazyFrame | pl.DataFrame, contract: EvaluationContract) -> pl.DataFrame:
+    def compute(self, bars_df: pl.DataFrame, contract: EvaluationContract, /) -> pl.DataFrame:
         ...
 
 
@@ -195,7 +196,17 @@ def _check_ordered_boundary(train_df: pl.DataFrame, val_df: pl.DataFrame, col: s
     min_val = val_df[col].min()
     if max_train is None or min_val is None:
         raise LookaheadLeakageError(f"Null {label} values in '{col}'")
-    if max_train >= min_val:
+    if isinstance(max_train, (int, float, Decimal)) and isinstance(min_val, (int, float, Decimal)):
+        overlap = max_train >= min_val
+    elif isinstance(max_train, date) and isinstance(min_val, date):
+        overlap = max_train >= min_val
+    elif isinstance(max_train, str) and isinstance(min_val, str):
+        overlap = max_train >= min_val
+    elif isinstance(max_train, timedelta) and isinstance(min_val, timedelta):
+        overlap = max_train >= min_val
+    else:
+        raise LookaheadLeakageError(f"Incompatible {label} boundary types in '{col}'")
+    if overlap:
         raise LookaheadLeakageError(
             f"{label} overlap on '{col}': train max ({max_train}) >= val min ({min_val})"
         )
@@ -214,7 +225,7 @@ def verify_fold_isolation(
     contract: EvaluationContract | None = None,
     frequency: str | None = None,
     bar_duration: timedelta | None = None,
-    panel_timestamps: Sequence | None = None,
+    panel_timestamps: Sequence | pl.Series | None = None,
     session_col: str | None = None,
 ) -> pl.DataFrame:
     if train_df.is_empty() or val_df.is_empty():

@@ -1182,6 +1182,8 @@ def compute_engine_diagnostics(
                 delta=0.05,
                 return_result=True,
             )
+            if isinstance(ras_res, np.ndarray):
+                raise TypeError("RAS return_result=True must return diagnostic evidence")
             ras_diag = _sanitize_json_value(
                 {
                     **asdict(ras_res),

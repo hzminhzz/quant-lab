@@ -507,7 +507,10 @@ class _PinnedDatasetAdapter:
         if stamps.len() < 2:
             raise AdapterError(f"{spec.dataset_id}: parent dataset holds fewer than two bars")
         deltas = stamps.diff().drop_nulls()
-        step_seconds = int(deltas.dt.total_seconds().min() or 0)
+        raw_step = deltas.dt.total_seconds().min()
+        if raw_step is not None and not isinstance(raw_step, int):
+            raise AdapterError("parent bar spacing must be an integer number of seconds")
+        step_seconds = raw_step or 0
         if step_seconds <= 0:
             raise AdapterError(f"{spec.dataset_id}: parent dataset has no positive bar spacing")
         target = FREQUENCY_SECONDS[spec.frequency]

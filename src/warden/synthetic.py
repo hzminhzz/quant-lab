@@ -31,7 +31,7 @@ def generate_canonical_market_panel(parquet_path: Path | None = None, seed: int 
     opening = np.vstack([close[0], close[:-1]])
     timestamps = [datetime(2025, 1, 1, tzinfo=UTC) + timedelta(hours=t) for t in range(n_bars)]
     panel = pl.DataFrame({
-        "timestamp": np.repeat(timestamps, n_assets).tolist(), "asset": ASSETS * n_bars,
+        "timestamp": [ts for ts in timestamps for _ in range(n_assets)], "asset": ASSETS * n_bars,
         "open": opening.ravel(), "high": (np.maximum(opening, close) * 1.001).ravel(),
         "low": (np.minimum(opening, close) * 0.999).ravel(), "close": close.ravel(),
         "volume": np.full(n_bars * n_assets, 1000.0), "funding_rate": funding.ravel(),

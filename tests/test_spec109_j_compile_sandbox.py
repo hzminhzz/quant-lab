@@ -22,17 +22,24 @@ minute lake.  No production registry, holdout byte, real signature or lake write
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import polars as pl
 import pytest
 import yaml
 from committed_lake_fixture import commit_fixture
+from sandbox_fixture import (
+    START, FENCE, POLICY_REL, MANIFEST_FILE,
+    compile_artifact as _compile, data_requirement as _requirement,
+    file_tree as _tree, last_json as _last_json,
+    make_workspace, sign_repo, write_policy,
+    make_lake as _lake, minute_rows as _rows, minute_frame as _minute_frame,
+)
 
 from warden.compile import (
     ARTIFACT_CONTRACT,
@@ -46,10 +53,6 @@ from warden.compile import (
     read_training_auxiliary,
 )
 
-START = datetime(2021, 1, 1, tzinfo=UTC)
-FENCE = datetime(2021, 1, 4, tzinfo=UTC)
-POLICY_REL = "contracts/policy/venue_policy.yaml"
-MANIFEST_FILE = ".warden_manifest.sha256"
 FIXTURE_KEY = "fixture-only-lane-j"
 
 #: A compact but complete policy: the fences are the only time authority a compile reads,
@@ -88,45 +91,6 @@ asset_classes:
 # ---------------------------------------------------------------------------
 
 
-def _rows(total_minutes: int, base_cents: int = 10_000) -> list[dict]:
-    """A deterministic integer-cent walk over *absolute* minute indices.
-
-    Dispersed enough that the MAD return gate is meaningful (a near-constant series makes
-    every z-score infinite) and large enough that a two-bar holding clears the fixture's cost
-    hurdle, and hand-checkable: ``open_i == close_{i-1}``, high/low are the bar's own
-    extremes and volume cycles 1..3.
-    """
-    closes = [base_cents]
-    for index in range(1, total_minutes):
-        # +/-7 cents on a 100.00 price is +/-7bp per minute: dispersed enough for the MAD gate
-        # and large enough that a two-bar holding clears the fixture's cost hurdle.
-        step = ((index * 1103515245 + 12345) >> 8) % 15 - 7
-        closes.append(closes[-1] + (step if step else (1 if index % 2 else -1)))
-    rows = []
-    for index, close in enumerate(closes):
-        previous = closes[index - 1] if index else close
-        rows.append(
-            {
-                "open": previous / 100.0,
-                "high": (max(previous, close) + 1) / 100.0,
-                "low": (min(previous, close) - 1) / 100.0,
-                "close": close / 100.0,
-                "volume": float(1 + index % 3),
-            }
-        )
-    return rows
-
-
-def _minute_frame(
-    symbol: str, first: datetime, minutes: int, *, first_index: int = 0, base_cents: int = 10_000
-) -> pl.DataFrame:
-    rows = _rows(first_index + minutes, base_cents)[first_index: first_index + minutes]
-    return pl.DataFrame(
-        [{"timestamp": first + timedelta(minutes=index), "asset": symbol, **row}
-         for index, row in enumerate(rows)]
-    )
-
-
 def _expected_bar(symbol: str, label: datetime, minutes: int = 60, *, base_cents: int = 10_000) -> dict:
     """The 1h bar an independent reader computes from the same per-minute rows."""
     offset = int((label - START).total_seconds() // 60)
@@ -141,126 +105,11 @@ def _expected_bar(symbol: str, label: datetime, minutes: int = 60, *, base_cents
     }
 
 
-def _lake(
-    root: Path,
-    *,
-    symbols: tuple[str, ...] = ("EURUSD", "GBPUSD"),
-    days: tuple[str, ...] = ("01", "02", "03"),
-    per_day: int = 60 * 24,
-    partitions: tuple[str, ...] | None = None,
-    asset_class: str = "fx",
-    cadence: str = "minute",
-    acceptance: bool = True,
-) -> Path:
-    """A synthetic minute lake: ``<key>/year=/month=/day=/part-0.parquet`` plus metadata."""
-    (root / ".catalog").mkdir(parents=True, exist_ok=True)
-    (root / ".metadata").mkdir(parents=True, exist_ok=True)
-    entries = []
-    for symbol in symbols:
-        key = f"forex_{cadence}_{symbol}" if asset_class == "fx" else f"crypto_futures_ohlcv_{cadence}_HYPERLIQUID_{symbol}_PERP"
-        entry_partitions: list[str] = []
-        cursor = START
-        if partitions is not None:
-            for partition in partitions:
-                path = root / key / partition / "part-0.parquet"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _minute_frame(symbol, START, per_day).write_parquet(path)
-                entry_partitions.append(f"{key}/{partition}")
-        else:
-            for offset, day in enumerate(days):
-                relative = f"year=2021/month=01/day={day}"
-                path = root / key / relative / "part-0.parquet"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _minute_frame(symbol, cursor, per_day, first_index=offset * per_day).write_parquet(path)
-                entry_partitions.append(f"{key}/{relative}")
-                cursor += timedelta(days=1)
-        if partitions is not None:
-            cursor = START + timedelta(days=len(partitions))
-        entries.append(
-            {
-                "dataset_key": key,
-                "asset_class": asset_class,
-                "sub_family": "g10_fx" if asset_class == "fx" else "majors",
-                "frequency": cadence,
-                "entry_identity": hashlib.sha256(f"{key}:entry".encode()).hexdigest(),
-                "consumer_identity": hashlib.sha256(f"{key}:consumer".encode()).hexdigest(),
-                "acceptance": {
-                    "present": acceptance,
-                    "relative_path": f".acceptance/{key}/dataset.json",
-                    "sha256": hashlib.sha256(f"{key}:acceptance".encode()).hexdigest() if acceptance else None,
-                },
-            }
-        )
-        (root / ".metadata" / f"{key}.json").write_text(
-            json.dumps(
-                {
-                    "dataset_key": key,
-                    "first_timestamp": START.isoformat(),
-                    "last_timestamp": (cursor - timedelta(minutes=1)).isoformat(),
-                    "partitions": entry_partitions,
-                }
-            ),
-            encoding="utf-8",
-        )
-    (root / ".catalog" / "research-dataset-catalog.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 2,
-                "catalog_identity": "lane-j-fixture-catalog",
-                "consumer_contract": "fixture",
-                "policy_identity": "fixture",
-                "resolutions": [],
-                "entries": entries,
-            },
-            indent=1,
-        ),
-        encoding="utf-8",
-    )
-    commit_fixture(root)
-    return root
-
-
-def _sign_repo(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fixture-owned integrity: hash the protected set, sign it with a fixture key."""
-    from warden_ops.integrity import generate_manifest
-
-    monkeypatch.setenv("WARDEN_HUMAN_SIGNING_KEY", FIXTURE_KEY)
-    content = generate_manifest(repo)
-    digest = hmac.new(FIXTURE_KEY.encode(), content.encode(), hashlib.sha256).hexdigest()
-    (repo / f"{MANIFEST_FILE}.sig").write_text(digest + "\n", encoding="ascii")
+_sign_repo = partial(sign_repo, fixture_key=FIXTURE_KEY)
 
 
 def _policy(repo: Path, monkeypatch: pytest.MonkeyPatch, document: str = POLICY) -> Path:
-    policy = repo / POLICY_REL
-    policy.parent.mkdir(parents=True, exist_ok=True)
-    policy.write_text(document, encoding="utf-8")
-    _sign_repo(repo, monkeypatch)
-    return policy
-
-
-def _requirement(**overrides) -> dict:
-    document = {
-        "asset_class": "fx",
-        "frequency": "1h",
-        "symbols": ["EURUSD"],
-        "min_start": START.isoformat(),
-        "price_basis": "ohlcv",
-        "execution_mode": "NEXT_BAR",
-    }
-    document.update(overrides)
-    return document
-
-
-def _compile(repo: Path, lake: Path, requirement: dict | None = None, **kwargs):
-    from warden.market_data import read_parquet_bytes
-
-    return compile_data_requirement(
-        requirement or _requirement(),
-        repo_root=repo,
-        lake_root=lake,
-        parquet_reader=read_parquet_bytes,
-        **kwargs,
-    )
+    return write_policy(repo, monkeypatch, document, fixture_key=FIXTURE_KEY)
 
 
 def _at(text: str) -> datetime:
@@ -272,23 +121,9 @@ def _at(text: str) -> datetime:
     return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def _tree(root: Path) -> dict[str, bytes]:
-    """Every file in the fixture repo except the CLI's own audit trail of the attempt."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and not path.relative_to(root).as_posix().startswith(".workspace/audit/")
-    }
-
-
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A scratch repo (signed policy) plus a fenced synthetic minute lake."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    lake = _lake(tmp_path / "lake")
-    _policy(repo, monkeypatch)
-    return repo, lake
+    return make_workspace(tmp_path, monkeypatch, policy=POLICY, fixture_key=FIXTURE_KEY)
 
 
 # ---------------------------------------------------------------------------
@@ -1228,14 +1063,6 @@ def _cli(capsys: pytest.CaptureFixture[str]) -> tuple[
     return cli_main, capsys
 
 
-def _last_json(capsys) -> dict:
-    """The one JSON envelope a ``--json`` run prints (sentinels and prose are not JSON)."""
-    out = capsys.readouterr().out
-    start = out.find("{")
-    if start < 0:
-        raise AssertionError(f"no JSON envelope in output: {out!r}")
-    payload, _end = json.JSONDecoder().raw_decode(out[start:])
-    return payload
 
 
 def test_cli_compile_publishes_and_reports_json(workspace, monkeypatch, capsys) -> None:

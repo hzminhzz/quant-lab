@@ -1,0 +1,784 @@
+{
+  "revision": "eedde7d2a5225f162d9641f159a65f3babaf8597",
+  "python": "3.13.5",
+  "ty": "1.0.0",
+  "source_metric": "Nonblank physical lines excluding comment-only lines; includes docstrings, embedded programs, fixture data, all tracked tests and three positively identified outside helpers. No moved-source credit.",
+  "outside_helpers": [
+    "src/warden_ops/verification.py",
+    "scripts/pilot_colab_acceptance.py",
+    "scripts/shadow_engine_parity.py"
+  ],
+  "metrics": {
+    "exact_body_clones": [
+      [
+        {
+          "name": "_rows",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 24,
+          "start": 91
+        },
+        {
+          "name": "_rows",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 18,
+          "start": 71
+        }
+      ],
+      [
+        {
+          "name": "_minute_frame",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 8,
+          "start": 120
+        },
+        {
+          "name": "_minute_frame",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 8,
+          "start": 91
+        }
+      ],
+      [
+        {
+          "name": "_sign_repo",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 7,
+          "start": 223
+        },
+        {
+          "name": "_sign_repo",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 7,
+          "start": 167
+        }
+      ],
+      [
+        {
+          "name": "_requirement",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 11,
+          "start": 241
+        },
+        {
+          "name": "_requirement",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 11,
+          "start": 185
+        }
+      ],
+      [
+        {
+          "name": "_tree",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 7,
+          "start": 275
+        },
+        {
+          "name": "_tree",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 7,
+          "start": 209
+        }
+      ],
+      [
+        {
+          "name": "workspace",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 7,
+          "start": 285
+        },
+        {
+          "name": "workspace",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 7,
+          "start": 229
+        }
+      ],
+      [
+        {
+          "name": "_last_json",
+          "path": "tests/test_spec109_j_compile_sandbox.py",
+          "sloc": 8,
+          "start": 1147
+        },
+        {
+          "name": "_last_json",
+          "path": "tests/test_spec109_k_promote_contract.py",
+          "sloc": 8,
+          "start": 218
+        }
+      ],
+      [
+        {
+          "name": "__init__",
+          "path": "tests/test_ticket06_shadow_engine_parity.py",
+          "sloc": 10,
+          "start": 88
+        },
+        {
+          "name": "__init__",
+          "path": "scripts/shadow_engine_parity.py",
+          "sloc": 10,
+          "start": 68
+        }
+      ]
+    ],
+    "files": [
+      {
+        "lines": 0,
+        "path": "tests/acceptance/.gitkeep",
+        "sloc": 0
+      },
+      {
+        "lines": 90,
+        "path": "tests/committed_lake_fixture.py",
+        "sloc": 81
+      },
+      {
+        "lines": 378,
+        "path": "tests/conftest.py",
+        "sloc": 318
+      },
+      {
+        "lines": 31,
+        "path": "tests/fixtures/p2_t16/af30_step3_closure.md",
+        "sloc": 29
+      },
+      {
+        "lines": 33,
+        "path": "tests/fixtures/p2_t16/af30_step3_closure_rendered.md",
+        "sloc": 31
+      },
+      {
+        "lines": 29,
+        "path": "tests/fixtures/p2_t16/campaign_projection.json",
+        "sloc": 29
+      },
+      {
+        "lines": 57,
+        "path": "tests/fixtures/p2_t16/campaign_report.md",
+        "sloc": 38
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t16/carver_daily_decisions.md",
+        "sloc": 28
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t16/fx_stage3_closure.md",
+        "sloc": 34
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t16/fx_stage3_closure_unblocked.md",
+        "sloc": 34
+      },
+      {
+        "lines": 12,
+        "path": "tests/fixtures/p2_t16/parity_trial_metadata.json",
+        "sloc": 12
+      },
+      {
+        "lines": 22,
+        "path": "tests/fixtures/p2_t16/preflight_thesis_cards.json",
+        "sloc": 22
+      },
+      {
+        "lines": 10,
+        "path": "tests/fixtures/p2_t16/preflight_trial_streams.json",
+        "sloc": 10
+      },
+      {
+        "lines": 260,
+        "path": "tests/fixtures/p2_t16/research_outcome_inventory.json",
+        "sloc": 260
+      },
+      {
+        "lines": 9,
+        "path": "tests/fixtures/p2_t16/revision_prereg.json",
+        "sloc": 9
+      },
+      {
+        "lines": 67,
+        "path": "tests/fixtures/p2_t16/shadow_calibration.json",
+        "sloc": 67
+      },
+      {
+        "lines": 54,
+        "path": "tests/fixtures/p2_t17/spec_tracer.yaml",
+        "sloc": 52
+      },
+      {
+        "lines": 67,
+        "path": "tests/fixtures/p2_t18/spec_crypto_perp.yaml",
+        "sloc": 61
+      },
+      {
+        "lines": 77,
+        "path": "tests/fixtures/p2_t19/fx_daily_session_roll.yaml",
+        "sloc": 61
+      },
+      {
+        "lines": 35,
+        "path": "tests/fixtures/p2_t20/contracts/cme_es_nq_15m_syncster_v2.yaml",
+        "sloc": 31
+      },
+      {
+        "lines": 41,
+        "path": "tests/fixtures/p2_t20/contracts/crypto_perps_broad_1h_v2.yaml",
+        "sloc": 31
+      },
+      {
+        "lines": 36,
+        "path": "tests/fixtures/p2_t20/contracts/fx_majors_1d_ny_close_v2.yaml",
+        "sloc": 31
+      },
+      {
+        "lines": 56,
+        "path": "tests/fixtures/p2_t20/specs/cme_es_nq_15m_syncster_v2.yaml",
+        "sloc": 49
+      },
+      {
+        "lines": 70,
+        "path": "tests/fixtures/p2_t20/specs/crypto_perps_broad_1h_v2.yaml",
+        "sloc": 58
+      },
+      {
+        "lines": 55,
+        "path": "tests/fixtures/p2_t20/specs/fx_majors_1d_ny_close_v2.yaml",
+        "sloc": 49
+      },
+      {
+        "lines": 726,
+        "path": "tests/fixtures/research_lifecycle_d1e9325.json",
+        "sloc": 726
+      },
+      {
+        "lines": 305,
+        "path": "tests/fixtures/untracked_review/ts_breakout_20_1h.py",
+        "sloc": 271
+      },
+      {
+        "lines": 192,
+        "path": "tests/fixtures/untracked_review/ts_liquidation_reversal_1h.py",
+        "sloc": 166
+      },
+      {
+        "lines": 42,
+        "path": "tests/test_ac01_control_contracts.py",
+        "sloc": 36
+      },
+      {
+        "lines": 100,
+        "path": "tests/test_ac02_situation.py",
+        "sloc": 89
+      },
+      {
+        "lines": 127,
+        "path": "tests/test_ac03_actions.py",
+        "sloc": 105
+      },
+      {
+        "lines": 73,
+        "path": "tests/test_ac04_release_build.py",
+        "sloc": 61
+      },
+      {
+        "lines": 152,
+        "path": "tests/test_ac07_jobs.py",
+        "sloc": 131
+      },
+      {
+        "lines": 74,
+        "path": "tests/test_ac08_findings.py",
+        "sloc": 65
+      },
+      {
+        "lines": 98,
+        "path": "tests/test_ac09_interfaces.py",
+        "sloc": 86
+      },
+      {
+        "lines": 56,
+        "path": "tests/test_ac09_migration.py",
+        "sloc": 50
+      },
+      {
+        "lines": 58,
+        "path": "tests/test_ac09_recovery.py",
+        "sloc": 53
+      },
+      {
+        "lines": 70,
+        "path": "tests/test_ac09_supervisor.py",
+        "sloc": 61
+      },
+      {
+        "lines": 227,
+        "path": "tests/test_ac_review_boundaries.py",
+        "sloc": 201
+      },
+      {
+        "lines": 412,
+        "path": "tests/test_agent_compatibility.py",
+        "sloc": 295
+      },
+      {
+        "lines": 68,
+        "path": "tests/test_am01_runtime_boundary.py",
+        "sloc": 58
+      },
+      {
+        "lines": 80,
+        "path": "tests/test_am02_verification_preflight.py",
+        "sloc": 66
+      },
+      {
+        "lines": 610,
+        "path": "tests/test_appliance_lifecycle.py",
+        "sloc": 531
+      },
+      {
+        "lines": 65,
+        "path": "tests/test_appliance_manifest.py",
+        "sloc": 53
+      },
+      {
+        "lines": 252,
+        "path": "tests/test_autonomous_loop.py",
+        "sloc": 218
+      },
+      {
+        "lines": 169,
+        "path": "tests/test_behaviour_gate.py",
+        "sloc": 133
+      },
+      {
+        "lines": 89,
+        "path": "tests/test_behaviour_receipt_gate.py",
+        "sloc": 66
+      },
+      {
+        "lines": 147,
+        "path": "tests/test_bootstrap.py",
+        "sloc": 123
+      },
+      {
+        "lines": 313,
+        "path": "tests/test_cash_rebalancer.py",
+        "sloc": 263
+      },
+      {
+        "lines": 71,
+        "path": "tests/test_checkpoint_recovery.py",
+        "sloc": 53
+      },
+      {
+        "lines": 706,
+        "path": "tests/test_compute_runner.py",
+        "sloc": 603
+      },
+      {
+        "lines": 62,
+        "path": "tests/test_contracts.py",
+        "sloc": 52
+      },
+      {
+        "lines": 55,
+        "path": "tests/test_data_admission.py",
+        "sloc": 44
+      },
+      {
+        "lines": 66,
+        "path": "tests/test_dataset_manifest_resolution.py",
+        "sloc": 42
+      },
+      {
+        "lines": 77,
+        "path": "tests/test_direct_evaluator_boundary.py",
+        "sloc": 61
+      },
+      {
+        "lines": 57,
+        "path": "tests/test_exact_funding_cashflows.py",
+        "sloc": 47
+      },
+      {
+        "lines": 48,
+        "path": "tests/test_execution_math_ledger.py",
+        "sloc": 41
+      },
+      {
+        "lines": 216,
+        "path": "tests/test_experiment_spec_schema.py",
+        "sloc": 172
+      },
+      {
+        "lines": 138,
+        "path": "tests/test_feature_cache_proofs.py",
+        "sloc": 113
+      },
+      {
+        "lines": 168,
+        "path": "tests/test_gates_and_runner.py",
+        "sloc": 126
+      },
+      {
+        "lines": 639,
+        "path": "tests/test_gates_v2_integration.py",
+        "sloc": 583
+      },
+      {
+        "lines": 644,
+        "path": "tests/test_gates_v2_math.py",
+        "sloc": 500
+      },
+      {
+        "lines": 866,
+        "path": "tests/test_gates_v2_pr3_registry_and_redteam.py",
+        "sloc": 767
+      },
+      {
+        "lines": 65,
+        "path": "tests/test_holdout_claims.py",
+        "sloc": 53
+      },
+      {
+        "lines": 131,
+        "path": "tests/test_holdout_execution_parity.py",
+        "sloc": 111
+      },
+      {
+        "lines": 240,
+        "path": "tests/test_holdout_fence.py",
+        "sloc": 180
+      },
+      {
+        "lines": 116,
+        "path": "tests/test_hourly_queue_reconciliation.py",
+        "sloc": 106
+      },
+      {
+        "lines": 90,
+        "path": "tests/test_issue4_diagnostics.py",
+        "sloc": 71
+      },
+      {
+        "lines": 429,
+        "path": "tests/test_issue4_leakage_adversarial.py",
+        "sloc": 329
+      },
+      {
+        "lines": 28,
+        "path": "tests/test_legacy_instrument_semantics.py",
+        "sloc": 25
+      },
+      {
+        "lines": 66,
+        "path": "tests/test_liquidation_episode_fixture.py",
+        "sloc": 51
+      },
+      {
+        "lines": 280,
+        "path": "tests/test_market_snapshot.py",
+        "sloc": 239
+      },
+      {
+        "lines": 290,
+        "path": "tests/test_mcp_warden_adapter.py",
+        "sloc": 245
+      },
+      {
+        "lines": 114,
+        "path": "tests/test_ml4t_catalog_v2_resolution.py",
+        "sloc": 106
+      },
+      {
+        "lines": 181,
+        "path": "tests/test_ml4t_lake_adapter.py",
+        "sloc": 157
+      },
+      {
+        "lines": 731,
+        "path": "tests/test_p2_t09.py",
+        "sloc": 568
+      },
+      {
+        "lines": 790,
+        "path": "tests/test_p2_t10.py",
+        "sloc": 661
+      },
+      {
+        "lines": 840,
+        "path": "tests/test_p2_t11.py",
+        "sloc": 681
+      },
+      {
+        "lines": 830,
+        "path": "tests/test_p2_t17.py",
+        "sloc": 676
+      },
+      {
+        "lines": 1132,
+        "path": "tests/test_p2_t18.py",
+        "sloc": 957
+      },
+      {
+        "lines": 243,
+        "path": "tests/test_policy_and_audit.py",
+        "sloc": 177
+      },
+      {
+        "lines": 962,
+        "path": "tests/test_pr4_portfolio_qualification.py",
+        "sloc": 814
+      },
+      {
+        "lines": 100,
+        "path": "tests/test_registry.py",
+        "sloc": 88
+      },
+      {
+        "lines": 135,
+        "path": "tests/test_registry_parent_stream.py",
+        "sloc": 97
+      },
+      {
+        "lines": 182,
+        "path": "tests/test_research_lifecycle.py",
+        "sloc": 160
+      },
+      {
+        "lines": 256,
+        "path": "tests/test_research_outcome_memory.py",
+        "sloc": 216
+      },
+      {
+        "lines": 191,
+        "path": "tests/test_rg02_benchmark_comparison.py",
+        "sloc": 161
+      },
+      {
+        "lines": 285,
+        "path": "tests/test_rg03_candidate_admission.py",
+        "sloc": 245
+      },
+      {
+        "lines": 209,
+        "path": "tests/test_rg04_outcome_accounting.py",
+        "sloc": 173
+      },
+      {
+        "lines": 474,
+        "path": "tests/test_rg05_research_intent.py",
+        "sloc": 418
+      },
+      {
+        "lines": 180,
+        "path": "tests/test_rg06_incremental.py",
+        "sloc": 155
+      },
+      {
+        "lines": 341,
+        "path": "tests/test_rg07_novelty.py",
+        "sloc": 288
+      },
+      {
+        "lines": 378,
+        "path": "tests/test_rg08_holdout_batch.py",
+        "sloc": 328
+      },
+      {
+        "lines": 90,
+        "path": "tests/test_rg09_integrated_governance.py",
+        "sloc": 78
+      },
+      {
+        "lines": 74,
+        "path": "tests/test_rg_review_regressions.py",
+        "sloc": 61
+      },
+      {
+        "lines": 87,
+        "path": "tests/test_run_bound_causality.py",
+        "sloc": 69
+      },
+      {
+        "lines": 161,
+        "path": "tests/test_signal_strategy.py",
+        "sloc": 137
+      },
+      {
+        "lines": 109,
+        "path": "tests/test_spec109_exit_codes.py",
+        "sloc": 90
+      },
+      {
+        "lines": 708,
+        "path": "tests/test_spec109_f_selection_groups.py",
+        "sloc": 565
+      },
+      {
+        "lines": 1103,
+        "path": "tests/test_spec109_i_resolve_data.py",
+        "sloc": 875
+      },
+      {
+        "lines": 1641,
+        "path": "tests/test_spec109_j_compile_sandbox.py",
+        "sloc": 1320
+      },
+      {
+        "lines": 1332,
+        "path": "tests/test_spec109_k_promote_contract.py",
+        "sloc": 1033
+      },
+      {
+        "lines": 95,
+        "path": "tests/test_spec109_packaging.py",
+        "sloc": 77
+      },
+      {
+        "lines": 36,
+        "path": "tests/test_state_machine_registry_backup.py",
+        "sloc": 28
+      },
+      {
+        "lines": 695,
+        "path": "tests/test_ticket02_ast_boundaries.py",
+        "sloc": 568
+      },
+      {
+        "lines": 1004,
+        "path": "tests/test_ticket04_statistical_guards.py",
+        "sloc": 861
+      },
+      {
+        "lines": 1094,
+        "path": "tests/test_ticket06_shadow_engine_parity.py",
+        "sloc": 926
+      },
+      {
+        "lines": 1359,
+        "path": "tests/test_ticket07_engine_cutover.py",
+        "sloc": 1173
+      },
+      {
+        "lines": 1019,
+        "path": "tests/test_ticket09_carry_and_meta_gates.py",
+        "sloc": 867
+      },
+      {
+        "lines": 167,
+        "path": "tests/test_ty_contracts.py",
+        "sloc": 144
+      },
+      {
+        "lines": 217,
+        "path": "tests/test_venue_policy.py",
+        "sloc": 177
+      },
+      {
+        "lines": 180,
+        "path": "tests/test_verify_failfast.py",
+        "sloc": 151
+      },
+      {
+        "lines": 565,
+        "path": "tests/test_warden_advance.py",
+        "sloc": 473
+      },
+      {
+        "lines": 336,
+        "path": "tests/test_warden_leakage.py",
+        "sloc": 232
+      },
+      {
+        "lines": 112,
+        "path": "tests/test_warden_mutation_lease.py",
+        "sloc": 95
+      },
+      {
+        "lines": 254,
+        "path": "src/warden_ops/verification.py",
+        "sloc": 218
+      },
+      {
+        "lines": 301,
+        "path": "scripts/pilot_colab_acceptance.py",
+        "sloc": 259
+      },
+      {
+        "lines": 1418,
+        "path": "scripts/shadow_engine_parity.py",
+        "sloc": 1252
+      }
+    ],
+    "total_sloc": 28801
+  },
+  "required_serial_witnesses": [
+    "tests/test_ticket07_engine_cutover.py::test_falsifier_2_stage1_100_assets_20k_bars_sub5s_and_engine_free",
+    "tests/test_warden_leakage.py::test_content_addressed_feature_cache_hit_speed"
+  ],
+  "fast_gate": {
+    "ok": true,
+    "checked_files": 218,
+    "scope_sha256": "cdc96a3d5d029668dbd9447a0b39828f4c33a456e4c3bb2b1e5885229219ad42"
+  },
+  "collected_count": 1037,
+  "inventory_file": "test-subtraction-baseline-nodes-20261202.txt",
+  "full_runs": [
+    {
+      "attempt": "artifacts/test-subtraction/baseline",
+      "status": "INTERRUPTED",
+      "reason": "Foreground tool timeout at 300s; no JUnit completion; not an acceptance result."
+    },
+    {
+      "attempt": "artifacts/test-subtraction/baseline-complete",
+      "suite": {
+        "tests": 1035,
+        "passed": 1026,
+        "failures": 2,
+        "errors": 4,
+        "skipped": 2,
+        "xfail": 1
+      },
+      "witness": {
+        "passed": 2
+      },
+      "status": "FAILED",
+      "reason": "Native environment-integrity checks correctly refused concurrent diagnostic bytecode writes. 108 recently-created package .pyc files observed. All later diagnostic/test commands use -B."
+    },
+    {
+      "attempt": "artifacts/test-subtraction/baseline-clean",
+      "suite": {
+        "tests": 1035,
+        "passed": 1031,
+        "failures": 1,
+        "errors": 0,
+        "skipped": 2,
+        "xfail": 1
+      },
+      "witness": {
+        "passed": 2
+      },
+      "status": "FAILED",
+      "reason": "test_os_kill_after_reservation_keeps_debt_and_never_replays exceeded its 15-second admission wait under concurrent verification load. Unchanged targeted rerun passed (14.74s total pytest duration). Full baseline is not relabeled green."
+    }
+  ],
+  "skips": [
+    [
+      "tests/test_ticket06_shadow_engine_parity.py::test_probe_multi_exchange_calendar_synthetic_and_repo",
+      "Requires explicit WARDEN_LIVE_DATA=1 and operator-mounted exploratory datasets; unchanged."
+    ],
+    [
+      "tests/test_ticket06_shadow_engine_parity.py::test_profile_engine_scaling_isolated_subprocess",
+      "Old top-100 exploratory data unavailable; unchanged."
+    ],
+    [
+      "tests/test_liquidation_episode_fixture.py::test_sparse_union_must_preserve_inactive_position",
+      "Strict xfail: reviewed strategy counts inactive union bars; scientific change outside authorization."
+    ]
+  ]
+}

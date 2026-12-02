@@ -1,0 +1,830 @@
+{
+  "baseline_revision": "eedde7d2a5225f162d9641f159a65f3babaf8597",
+  "source": "pytest collection fixture closure; definitions keyed by source path and name; no production data",
+  "baseline": {
+    "families": {
+      "tests/test_ac01_control_contracts.py": [],
+      "tests/test_ac02_situation.py": [
+        "capsys",
+        "cli_repo",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac03_actions.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac04_release_build.py": [
+        "cli_repo",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac07_jobs.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac08_findings.py": [
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac09_interfaces.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac09_migration.py": [
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac09_recovery.py": [
+        "cli_repo",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac09_supervisor.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ac_review_boundaries.py": [
+        "allowed",
+        "descendant",
+        "minor",
+        "monkeypatch",
+        "reference",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_agent_compatibility.py": [
+        "isolated_repo",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_am01_runtime_boundary.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_am02_verification_preflight.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_appliance_lifecycle.py": [
+        "disable_fault",
+        "installed",
+        "monkeypatch",
+        "request",
+        "reset_fault",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_appliance_manifest.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_autonomous_loop.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_behaviour_gate.py": [
+        "repo",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_behaviour_receipt_gate.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_bootstrap.py": [],
+      "tests/test_cash_rebalancer.py": [
+        "buy_open",
+        "capsys",
+        "monkeypatch",
+        "remaining",
+        "request",
+        "sell_open",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_checkpoint_recovery.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_compute_runner.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_contracts.py": [
+        "change",
+        "contract",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_data_admission.py": [
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_dataset_manifest_resolution.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_direct_evaluator_boundary.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_exact_funding_cashflows.py": [],
+      "tests/test_execution_math_ledger.py": [
+        "mode",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_experiment_spec_schema.py": [
+        "key",
+        "monkeypatch",
+        "payload",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory",
+        "value"
+      ],
+      "tests/test_feature_cache_proofs.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_gates_and_runner.py": [
+        "cli_repo",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_gates_v2_integration.py": [
+        "capsys",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_gates_v2_math.py": [
+        "bars_per_day"
+      ],
+      "tests/test_gates_v2_pr3_registry_and_redteam.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_holdout_claims.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_holdout_execution_parity.py": [
+        "execution_mode",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_holdout_fence.py": [
+        "case",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_hourly_queue_reconciliation.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_issue4_diagnostics.py": [
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_issue4_leakage_adversarial.py": [
+        "column"
+      ],
+      "tests/test_legacy_instrument_semantics.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_liquidation_episode_fixture.py": [
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_market_snapshot.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_mcp_warden_adapter.py": [
+        "args",
+        "command",
+        "fixture_root",
+        "flags",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ml4t_catalog_v2_resolution.py": [
+        "catalog_domain",
+        "domain",
+        "key",
+        "provider",
+        "request",
+        "semantics",
+        "sub_family",
+        "symbol",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ml4t_lake_adapter.py": [
+        "configured",
+        "lake_spec",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_p2_t09.py": [
+        "capsys",
+        "monkeypatch",
+        "needle",
+        "pre_rg05_policy",
+        "request",
+        "source",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_p2_t10.py": [
+        "caplog",
+        "expected_col",
+        "expected_mode",
+        "kwargs",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_p2_t11.py": [
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_p2_t17.py": [
+        "path",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_p2_t18.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_policy_and_audit.py": [
+        "capsys",
+        "cli_repo",
+        "cmd",
+        "in_cli_repo",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_pr4_portfolio_qualification.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_registry.py": [
+        "registry",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_registry_parent_stream.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_research_lifecycle.py": [
+        "capsys",
+        "method",
+        "monkeypatch",
+        "operation",
+        "pre_rg05_policy",
+        "request",
+        "screened",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_research_outcome_memory.py": [
+        "hid",
+        "request",
+        "status",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg02_benchmark_comparison.py": [
+        "field",
+        "pair",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg03_candidate_admission.py": [
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg04_outcome_accounting.py": [
+        "capsys",
+        "grid",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "script",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg05_research_intent.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "target",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory",
+        "verdict"
+      ],
+      "tests/test_rg06_incremental.py": [
+        "comparator",
+        "expected",
+        "monkeypatch",
+        "request",
+        "symbol",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg07_novelty.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg08_holdout_batch.py": [
+        "expected",
+        "fault",
+        "incremental",
+        "monkeypatch",
+        "request",
+        "stronger_benchmark",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg09_integrated_governance.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_rg_review_regressions.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_run_bound_causality.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_signal_strategy.py": [
+        "params",
+        "rel_path"
+      ],
+      "tests/test_spec109_exit_codes.py": [
+        "capsys",
+        "command",
+        "compiled",
+        "expected",
+        "monkeypatch",
+        "request",
+        "scenario",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_spec109_f_selection_groups.py": [
+        "capsys",
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory",
+        "venue_policy"
+      ],
+      "tests/test_spec109_i_resolve_data.py": [
+        "capsys",
+        "frequency",
+        "monkeypatch",
+        "overrides",
+        "policy_key",
+        "request",
+        "required",
+        "source",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_spec109_j_compile_sandbox.py": [
+        "capsys",
+        "defect",
+        "frequency",
+        "hours",
+        "mode",
+        "monkeypatch",
+        "override",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory",
+        "workspace"
+      ],
+      "tests/test_spec109_k_promote_contract.py": [
+        "capsys",
+        "compiled",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory",
+        "workspace"
+      ],
+      "tests/test_spec109_packaging.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_state_machine_registry_backup.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ticket02_ast_boundaries.py": [
+        "check_cli",
+        "monkeypatch",
+        "mutate",
+        "rel_path",
+        "request",
+        "source",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ticket04_statistical_guards.py": [
+        "frequency",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ticket06_shadow_engine_parity.py": [
+        "monkeypatch",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ticket07_engine_cutover.py": [
+        "capsys",
+        "expected_val_settlements",
+        "freq",
+        "hours_val",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ticket09_carry_and_meta_gates.py": [
+        "capsys",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_ty_contracts.py": [
+        "diagnostic",
+        "program",
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_venue_policy.py": [
+        "monkeypatch",
+        "new",
+        "old",
+        "owner_policy",
+        "request",
+        "signed_policy",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_verify_failfast.py": [
+        "monkeypatch",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_warden_advance.py": [
+        "capsys",
+        "monkeypatch",
+        "pre_rg05_policy",
+        "request",
+        "tiny_repo",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_warden_leakage.py": [
+        "monkeypatch",
+        "request",
+        "test_dataset",
+        "tmp_path",
+        "tmp_path_factory"
+      ],
+      "tests/test_warden_mutation_lease.py": [
+        "request",
+        "tmp_path",
+        "tmp_path_factory"
+      ]
+    },
+    "fixture_definitions": {
+      "tests/conftest.py::cli_repo": {
+        "path": "tests/conftest.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/conftest.py::pre_rg05_policy": {
+        "path": "tests/conftest.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/conftest.py::tiny_repo": {
+        "path": "tests/conftest.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/test_agent_compatibility.py::isolated_repo": {
+        "path": "tests/test_agent_compatibility.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/test_appliance_lifecycle.py::installed": {
+        "path": "tests/test_appliance_lifecycle.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "request"
+        ]
+      },
+      "tests/test_behaviour_gate.py::repo": {
+        "path": "tests/test_behaviour_gate.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/test_contracts.py::contract": {
+        "path": "tests/test_contracts.py",
+        "scope": "function",
+        "dependencies": []
+      },
+      "tests/test_mcp_warden_adapter.py::fixture_root": {
+        "path": "tests/test_mcp_warden_adapter.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/test_ml4t_lake_adapter.py::lake_spec": {
+        "path": "tests/test_ml4t_lake_adapter.py",
+        "scope": "function",
+        "dependencies": []
+      },
+      "tests/test_policy_and_audit.py::in_cli_repo": {
+        "path": "tests/test_policy_and_audit.py",
+        "scope": "function",
+        "dependencies": [
+          "cli_repo",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_registry.py::registry": {
+        "path": "tests/test_registry.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/test_rg02_benchmark_comparison.py::pair": {
+        "path": "tests/test_rg02_benchmark_comparison.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path"
+        ]
+      },
+      "tests/test_spec109_exit_codes.py::compiled": {
+        "path": "tests/test_spec109_exit_codes.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_spec109_f_selection_groups.py::venue_policy": {
+        "path": "tests/test_spec109_f_selection_groups.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_spec109_j_compile_sandbox.py::workspace": {
+        "path": "tests/test_spec109_j_compile_sandbox.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_spec109_k_promote_contract.py::compiled": {
+        "path": "tests/test_spec109_k_promote_contract.py",
+        "scope": "function",
+        "dependencies": [
+          "workspace"
+        ]
+      },
+      "tests/test_spec109_k_promote_contract.py::workspace": {
+        "path": "tests/test_spec109_k_promote_contract.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_venue_policy.py::owner_policy": {
+        "path": "tests/test_venue_policy.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_venue_policy.py::signed_policy": {
+        "path": "tests/test_venue_policy.py",
+        "scope": "function",
+        "dependencies": [
+          "tmp_path",
+          "monkeypatch"
+        ]
+      },
+      "tests/test_warden_leakage.py::test_dataset": {
+        "path": "tests/test_warden_leakage.py",
+        "scope": "function",
+        "dependencies": []
+      }
+    }
+  },
+  "candidate_delta": {
+    "families": [
+      {
+        "path": "tests/test_ticket04_statistical_guards.py",
+        "before": [
+          "frequency",
+          "monkeypatch",
+          "pre_rg05_policy",
+          "request",
+          "tiny_repo",
+          "tmp_path",
+          "tmp_path_factory"
+        ],
+        "after": [
+          "baseline",
+          "frequency",
+          "monkeypatch",
+          "neighbors",
+          "passed",
+          "pre_rg05_policy",
+          "request",
+          "stability",
+          "tiny_repo",
+          "tmp_path",
+          "tmp_path_factory"
+        ]
+      }
+    ],
+    "definitionsChanged": false
+  }
+}

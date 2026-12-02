@@ -584,43 +584,37 @@ def _backtest_fixture(
     return repo, reg, spec_path
 
 
-def test_evaluate_neighbor_stability_sign_safe_and_boundaries() -> None:
+@pytest.mark.parametrize(
+    ("neighbors", "baseline", "passed", "stability"),
+    [
+        pytest.param([], 1.2, None, None, id="untested"),
+        pytest.param([-1.15, -0.96], -0.94, False, 0.0, id="negative-over-negative"),
+        pytest.param([-1.15, -0.96], 1.1, False, 0.0, id="negative-neighbors"),
+        pytest.param([0.50, 1.00], 1.20, False, 0.75 / 1.20, id="weak-retention"),
+        pytest.param([-0.20, 1.40], 1.20, False, 0.60 / 1.20, id="mixed-sign"),
+        pytest.param([0.85, 1.10], 1.20, True, 0.975 / 1.20, id="strong-retention"),
+        pytest.param([-0.10, 1.10, 1.15, 1.20], 1.20, False, 1.125 / 1.20, id="negative-tail"),
+        pytest.param([0.0, 1.10, 1.15, 1.20], 1.20, False, 1.125 / 1.20, id="zero-tail"),
+        pytest.param([0.69, 0.71], 1.0, True, 0.70, id="retention-boundary"),
+        pytest.param([0.69, 0.709998], 1.0, False, 0.699999, id="below-retention"),
+        pytest.param([0.85, 1.10], 0.0, False, 0.0, id="zero-baseline"),
+        pytest.param([float("nan"), 1.10], 1.20, False, 0.0, id="nonfinite-neighbor"),
+    ],
+)
+def test_evaluate_neighbor_stability_sign_safe_and_boundaries(
+    neighbors, baseline, passed, stability
+) -> None:
     from warden.gates import evaluate_neighbor_stability
 
-    empty = evaluate_neighbor_stability([], 1.2)
-    assert empty["neighbor_tested"] is False
-    assert empty["passed"] is None
-    assert empty["stability"] is None
-
-    # HYP-2026-003B all-negative neighbor trap: must never divide negative/negative into +1.19
-    neg = evaluate_neighbor_stability([-1.15, -0.96], -0.94)
-    assert neg["neighbor_tested"] is True
-    assert neg["passed"] is False
-    assert neg["stability"] == 0.0
-
-    neg_vs_pos = evaluate_neighbor_stability([-1.15, -0.96], 1.1)
-    assert neg_vs_pos["neighbor_tested"] is True
-    assert neg_vs_pos["passed"] is False
-    assert neg_vs_pos["stability"] == 0.0
-
-    weak = evaluate_neighbor_stability([0.50, 1.00], 1.20)
-    assert weak["neighbor_tested"] is True
-    assert weak["passed"] is False
-    assert weak["stability"] == pytest.approx(0.75 / 1.20)
-
-    mixed = evaluate_neighbor_stability([-0.20, 1.40], 1.20)
-    assert mixed["neighbor_tested"] is True
-    assert mixed["passed"] is False
-    assert mixed["stability"] == pytest.approx(0.60 / 1.20)
-
-    strong = evaluate_neighbor_stability([0.85, 1.10], 1.20)
-    assert strong["neighbor_tested"] is True
-    assert strong["passed"] is True
-    assert strong["stability"] == pytest.approx(0.975 / 1.20)
-
-    plateau_fail = evaluate_neighbor_stability([-0.10, 1.10, 1.15, 1.20], 1.20)
-    assert plateau_fail["neighbor_tested"] is True
-    assert plateau_fail["passed"] is False  # min <= 0 fails even though median is high
+    result = evaluate_neighbor_stability(neighbors, baseline)
+    assert result["neighbor_tested"] is bool(neighbors)
+    assert result["passed"] is passed
+    if stability is None:
+        assert result["stability"] is None
+    elif stability == 0.0:
+        assert result["stability"] == 0.0
+    else:
+        assert result["stability"] == pytest.approx(stability)
 
 
 def test_backtest_negative_neighbor_grid_and_empty_grid(pre_rg05_policy, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

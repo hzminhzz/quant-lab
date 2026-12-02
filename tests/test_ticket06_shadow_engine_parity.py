@@ -35,6 +35,8 @@ from scripts.shadow_engine_parity import (
     EXTRA_CONTROL_RUN_IDS,
     HISTORICAL_RUN_IDS,
     OracleResult,
+    _ScheduledOrderStrategy as _ScheduledRoundTripStrategy,
+    _make_ohlcv_df,
     _build_weights_by_ts,
     generate_parity_report,
     probe_multi_exchange_calendar,
@@ -53,58 +55,6 @@ EXPECTED_ORACLES = {
     "cash_rejection_no_leverage",
     "cost_stress_1p5x",
 }
-
-
-def _make_ohlcv_df(
-    asset: str,
-    opens: list[float],
-    highs: list[float],
-    lows: list[float],
-    closes: list[float],
-    *,
-    bids: list[float] | None = None,
-    asks: list[float] | None = None,
-    start: datetime = datetime(2025, 1, 1, tzinfo=UTC),
-) -> pl.DataFrame:
-    n = len(opens)
-    timestamps = [start + timedelta(hours=i) for i in range(n)]
-    data: dict[str, object] = {
-        "timestamp": timestamps,
-        "asset": [asset] * n,
-        "open": opens,
-        "high": highs,
-        "low": lows,
-        "close": closes,
-        "volume": [1000.0] * n,
-    }
-    if bids is not None:
-        data["bid"] = bids
-    if asks is not None:
-        data["ask"] = asks
-    return pl.DataFrame(data).with_columns(pl.col("timestamp").cast(pl.Datetime("us", "UTC")))
-
-
-class _ScheduledRoundTripStrategy(Strategy):
-    def __init__(
-        self,
-        asset: str,
-        orders_by_bar: dict[int, float],
-        rules: object | None = None,
-    ) -> None:
-        self.asset = asset
-        self.orders_by_bar = orders_by_bar
-        self.rules = rules
-        self.bar_idx = 0
-
-    def on_start(self, broker) -> None:
-        if self.rules is not None:
-            broker.set_position_rules(self.rules)
-
-    def on_data(self, timestamp, data, context, broker) -> None:
-        qty = self.orders_by_bar.get(self.bar_idx)
-        if qty is not None:
-            broker.submit_order(self.asset, qty)
-        self.bar_idx += 1
 
 
 def test_oracle_result_dataclass_and_run_analytical_oracles() -> None:
